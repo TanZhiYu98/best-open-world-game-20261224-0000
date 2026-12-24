@@ -64,6 +64,7 @@ export function acceptRoute(state, jobId, rigId, branch) {
   if (Math.hypot(state.skiff.x - dock.slot.x, state.skiff.y - dock.slot.y) > 70) return 'Bring the skiff within 70 m of the dock';
   const s = state.skiff, c = state.courier;
   s.rig = rigId; s.x = dock.slot.x; s.y = dock.slot.y; s.v = 0; s.parked = true;
+  state.trail = []; // the skiff just jumped to the dock slot: old tracks must not connect to untravelled ground
   s.windCap = p.bellows ? WIND_BELLOWS : WIND_BASE; s.wind = s.windCap;
   s.heading = jobBearing(state.world, job);
   c.aboard = false;

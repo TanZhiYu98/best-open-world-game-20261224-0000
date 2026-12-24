@@ -5,11 +5,13 @@
 import realTest from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { createState, createInput, keyEvent, pointerEvent, stepWorld, renderGameToText, hashState, drawFrame, pinRoute, crownFlags } from '../game/main.js';
+import { createState, createInput, keyEvent, pointerEvent, blurInput, stepWorld, renderGameToText, hashState, drawFrame, pinRoute, crownFlags } from '../game/main.js';
 import { buildDesert, sampleRoad, nearestRoad, MAJOR_NAMES, wrapDeg, edgeFrame } from '../game/worldMap.js';
-import { JOBS, tripModel, dockOf, PRICES, completeJob } from '../game/taskBoard.js';
+import { JOBS, tripModel, dockOf, PRICES, completeJob, plainState, retryJob } from '../game/taskBoard.js';
+import { phaseAt, clockSeconds } from '../game/weatherCycle.js';
 import { worldToAtlas, ATLAS } from '../game/mapHud.js';
-import { projectGround } from '../game/desertCamera.js';
+import { projectGround, cameraView } from '../game/desertCamera.js';
+import { drawTracks } from '../game/courier.js';
 import { socketOf } from '../game/cloudDelivery.js';
 import { saveDock, resumeDock, freshProgress, sanitize } from '../game/saveProgress.js';
 import { RIGS } from '../game/vehicleDrive.js';
@@ -729,6 +731,231 @@ test('F6 fork labels retire before they reach the cloud, crown flags yield to th
   assert.equal(s2.task.hook.on, true);
   assert.ok(!run2.text().uiBoxes.some((b) => b.id === 'skiff-chip'), 'no chip while pouring');
   say(`F6: ${sampled} sampled frames, labels on ${withLabels}, last label at ${lastLabelAlong} m; zero overlaps with HUD/cloud/rider; flag-vs-compass and chip-while-pouring cases`);
+});
+
+// ---------- movement and lifecycle transitions ----------
+// One matched start: Dart cruising on edge 0 at full speed, W held through the prefix so every tape begins from identical state.
+function cruiseRun() {
+  const run = jobRun(); step(run, 2);
+  placeOnEdge(run, 0, 100, 0);
+  setHeld(run, new Set(['KeyW'])); step(run, 150);
+  return run;
+}
+const TAPES = { straight: ['KeyW'], steerRight: ['KeyW', 'KeyD'], steerLeft: ['KeyW', 'KeyA'], brake: ['Space'] };
+function runTape(name, { reduced = false } = {}) {
+  const run = cruiseRun(); run.state.reduced = reduced;
+  setHeld(run, new Set(TAPES[name])); step(run, 16);
+  return { run, tx: run.text() };
+}
+
+test('L1 lifecycle: progress, purchases and the weather phase survive save -> fresh state -> resume', () => {
+  const a = makeRun(); startNew(a);
+  Object.assign(a.state.progress, { pearls: 6, wax: true, bellows: true, dockAt: 2, elapsedTicks: 12345 });
+  a.state.progress.done[0] = a.state.progress.done[7] = true; a.state.progress.bloomed[0] = true; a.state.progress.doneBranch[0] = 'dew'; a.state.progress.doneRig[0] = 'tank';
+  a.state.progress.discovered.probe = 77;
+  for (const offset of [13.5, 100]) {
+    a.state.weatherOffset = offset; a.state.tick = 0;
+    const phase = phaseAt(clockSeconds(a.state));
+    assert.equal(phase.phase, offset === 13.5 ? 'clear' : 'dust');
+    assert.ok(saveDock(a.state), 'save is enabled');
+    // a fresh page: new state in the menu, Continue pressed through the real button
+    const b = makeRun(); step(b, 2);
+    assert.equal(b.state.screen, 'menu'); assert.equal(b.state.canContinue, true, 'Continue is offered once a save exists');
+    clickBox(b, 'continue');
+    assert.equal(b.state.screen, 'play');
+    const p = b.state.progress;
+    assert.equal(p.pearls, 6); assert.equal(p.wax, true); assert.equal(p.bellows, true); assert.equal(p.dockAt, 2); assert.equal(p.elapsedTicks, 12345);
+    assert.deepEqual([p.done[0], p.done[7], p.done[1], p.bloomed[0], p.doneBranch[0], p.doneRig[0], p.discovered.probe], [true, true, false, true, 'dew', 'tank', 77]);
+    assert.equal(b.state.weatherOffset, offset, 'the weather wait offset is restored');
+    const after = phaseAt(clockSeconds(b.state));
+    assert.equal(after.phase, phase.phase, `phase after resume (offset ${offset})`);
+    assert.ok(Math.abs(after.left - phase.left) < 0.1, `phase time left ${after.left} vs ${phase.left}`);
+    assert.equal(b.state.board.at, 2, 'the courier resumes at the saved dock');
+    assert.equal(b.state.trail.length, 0, 'a resumed journey starts with no tracks');
+  }
+  say('L1: pearls/wax/bellows/dock/discoveries and weatherOffset (clear 13.5 s, dust 100 s) restored through the Continue button; reduced-motion is read from the browser each boot, not saved');
+});
+
+test('L2 blur clears the whole input queue: held keys, taps, clicks and pointer.down', () => {
+  const input = createInput();
+  keyEvent(input, 'down', 'KeyW'); keyEvent(input, 'down', 'KeyE'); pointerEvent(input, 'down', 1100, 600);
+  assert.ok(Object.keys(input.keys).length === 2 && input.taps.length === 2 && input.clicks.length === 1 && input.pointer.down);
+  blurInput(input);
+  assert.deepEqual([Object.keys(input.keys).length, input.taps.length, input.clicks.length, input.pointer.down], [0, 0, 0, false]);
+  // behaviour: a tap and a minimap click queued before the blur must not open anything when the window returns
+  const run = makeRun(); startNew(run); step(run, 3);
+  keyEvent(run.input, 'down', 'KeyM'); keyEvent(run.input, 'up', 'KeyM'); keyEvent(run.input, 'down', 'KeyJ');
+  pointerEvent(run.input, 'down', 1150, 590); pointerEvent(run.input, 'up', 1150, 590);
+  const before = run.text().pose;
+  keyEvent(run.input, 'down', 'KeyW');
+  blurInput(run.input);
+  step(run, 40);
+  const tx = run.text();
+  assert.equal(tx.screen, 'play', 'no queued atlas/log/click fired after refocus');
+  assert.ok(Math.hypot(tx.pose.x - before.x, tx.pose.y - before.y) < 0.5, 'a key held at blur does not keep walking');
+  keyEvent(run.input, 'up', 'KeyJ');
+  say('L2: blurInput clears keys, taps, clicks and pointer.down; queued M/J taps and a minimap click did not fire after refocus');
+});
+
+test('L3 matched straight / turn / brake tapes diverge in bank, cloud lag, trail curvature and speed', () => {
+  const T = {};
+  for (const name of Object.keys(TAPES)) T[name] = runTape(name).tx;
+  const { straight: s, steerRight: r, steerLeft: l, brake: b } = T;
+  // identical start: all four were at the same state before the tapes diverged
+  assert.equal(JSON.stringify(cruiseRun().text().hash), JSON.stringify(cruiseRun().text().hash), 'matched prefix is deterministic');
+  // straight cruise is the cover pose
+  assert.ok(Math.abs(s.skiff.bank) < 0.2 && Math.abs(s.skiff.steer) < 0.01 && Math.abs(s.skiff.accel) < 3 && s.skiff.speed > 20, JSON.stringify(s.skiff));
+  assert.ok(Math.abs(s.trail.turnDeg) < 0.5 && Math.abs(s.tether.lagX + 10) < 3, `straight tether ${JSON.stringify(s.tether)} trail ${JSON.stringify(s.trail)}`);
+  // steer: bank sign follows the turn, several degrees, cloud swings to the other side, tracks curve, speed unchanged
+  assert.ok(r.skiff.bank > 14 && r.skiff.bank < 21 && r.skiff.steer > 0.7, `right bank ${r.skiff.bank}`);
+  assert.ok(l.skiff.bank < -14 && l.skiff.bank > -21 && l.skiff.steer < -0.7, `left bank ${l.skiff.bank}`);
+  assert.ok(r.tether.lagX < s.tether.lagX - 50 && l.tether.lagX > s.tether.lagX + 50, 'cloud swings at least 50 px off the straight pose');
+  assert.ok(r.tether.lagX < s.tether.lagX - 20, `cloud lags left in a right turn: ${r.tether.lagX} vs ${s.tether.lagX}`);
+  assert.ok(l.tether.lagX > s.tether.lagX + 20, `cloud lags right in a left turn: ${l.tether.lagX} vs ${s.tether.lagX}`);
+  assert.ok(r.trail.turnDeg > 10 && l.trail.turnDeg < -10, `trail curvature right ${r.trail.turnDeg} left ${l.trail.turnDeg}`);
+  assert.ok(Math.abs(r.skiff.speed - s.skiff.speed) < 1.5 && Math.abs(l.skiff.speed - s.skiff.speed) < 1.5, 'steering at speed does not change the speed');
+  assert.ok(r.skiff.heading !== s.skiff.heading);
+  // brake: no bank, no curve, speed drops hard, rope slackens and the cloud rises toward the rider
+  assert.ok(b.skiff.speed < s.skiff.speed - 10, `brake speed ${b.skiff.speed} vs ${s.skiff.speed}`);
+  assert.ok(b.skiff.accel < -20 && Math.abs(b.skiff.bank) < 0.2 && Math.abs(b.trail.turnDeg) < 0.5, JSON.stringify([b.skiff, b.trail]));
+  assert.ok(b.tether.sag > s.tether.sag + 8 && b.tether.lagY < s.tether.lagY - 3, `brake tether ${JSON.stringify(b.tether)} vs ${JSON.stringify(s.tether)}`);
+  // reduced motion: the same steering tape banks and lags nothing
+  const calm = runTape('steerRight', { reduced: true }).tx;
+  assert.ok(calm.skiff.bank === 0 && Math.abs(calm.tether.lagX - (-calm.tether.taut * 10)) < 0.11, `reduced motion ${calm.skiff.bank} ${JSON.stringify(calm.tether)}`);
+  // stopped: steering a stationary skiff does not bank it
+  const stopped = cruiseRun(); setHeld(stopped, new Set(['Space'])); step(stopped, 60); setHeld(stopped, new Set(['KeyD'])); step(stopped, 30);
+  assert.ok(Math.abs(stopped.text().skiff.speed) < 1 && Math.abs(stopped.text().skiff.bank) < 1.2, `stopped bank ${stopped.text().skiff.bank}`);
+  // a frame diff without pixels: the draw calls carry the lean (rider tilt = bank, hull roll = half of it)
+  const rot = (run) => { const rec = recCtx(); drawFrame(rec.ctx, run.state); return rec.calls.filter((c) => c[0] === 'rotate').map((c) => c[1]); };
+  const near = (arr, v) => arr.some((a) => Math.abs(a - v) < 0.002);
+  const rr = runTape('steerRight').run, rs = runTape('straight').run, bankRad = r.skiff.bank * Math.PI / 180;
+  assert.ok(near(rot(rr), bankRad) && near(rot(rr), bankRad / 2), 'steer frame draws the rider and the hull rotated');
+  assert.ok(!near(rot(rs), bankRad), 'straight frame draws no such rotation');
+  // sand spray: 18 puffs behind the runners at speed (more of them wider to the outside of a turn), none when stopped, identical on a replay
+  const puffs = (run) => { const rec = recCtx(); drawTracks(rec.ctx, run.state); return rec.calls.filter((c) => c[0] === 'arc').map((c) => c.slice(1, 4).join(',')); };
+  const pr = puffs(rr), ps = puffs(rs);
+  assert.equal(pr.length, 18, 'spray puffs at speed'); assert.equal(ps.length, 18);
+  assert.notDeepEqual(pr, ps, 'spray shape follows the steer');
+  assert.deepEqual(pr, puffs(runTape('steerRight').run), 'spray is deterministic (state and tick only)');
+  assert.equal(puffs(stopped).length, 0, 'no spray when stopped');
+  say(`L3 matched tapes after 16 ticks: bank ${s.skiff.bank}/${r.skiff.bank}/${l.skiff.bank}/${b.skiff.bank} deg (straight/right/left/brake); cloud lagX ${s.tether.lagX}/${r.tether.lagX}/${l.tether.lagX}/${b.tether.lagX} px; trail turn ${s.trail.turnDeg}/${r.trail.turnDeg}/${l.trail.turnDeg}/${b.trail.turnDeg} deg; speed ${s.skiff.speed}/${r.skiff.speed}/${l.skiff.speed}/${b.skiff.speed}; brake sag ${b.tether.sag} vs ${s.tether.sag}`);
+});
+
+test('L4 the track trail is bounded, only grows aboard and moving, survives snapshot and retry, and is deterministic', () => {
+  const run = cruiseRun(); const s = run.state;
+  assert.ok(s.trail.length > 5 && s.trail.length <= 80);
+  setHeld(run, new Set(['KeyW'])); step(run, 900);
+  const tx = run.text();
+  assert.ok(tx.trail.points <= 80 && tx.trail.metres <= 80 * 2.4, `bounded: ${JSON.stringify(tx.trail)}`);
+  const n = s.trail.length;
+  // parked and on foot: no new marks
+  setHeld(run, new Set(['Space'])); step(run, 60); setHeld(run, new Set()); step(run, 5);
+  const len0 = s.trail.length; tapKey(run, 'KeyQ'); assert.equal(s.courier.aboard, false);
+  setHeld(run, new Set(['KeyS'])); step(run, 90); setHeld(run, new Set());
+  assert.equal(s.trail.length, len0, 'on foot adds nothing'); assert.ok(len0 >= n);
+  assert.equal(s.skiff.steer, 0); assert.equal(s.skiff.accel, 0);
+  // JSON round trip through the same path the retry snapshot uses
+  const plain = plainState(s);
+  assert.deepEqual(plain.trail, s.trail, 'trail survives plainState');
+  assert.deepEqual(JSON.parse(JSON.stringify(plain)).skiff.steer, 0);
+  const snapTrail = JSON.parse(JSON.stringify(s.snapshot.trail));
+  retryJob(s);
+  assert.deepEqual(s.trail, snapTrail, 'retry restores the trail recorded at accept time');
+  assert.ok(s.screen === 'play' && run.text().hash.length > 0, 'state after retry still renders');
+  // determinism: the same tape twice gives the same trail and hash
+  const twice = [0, 1].map(() => { const r = runTape('steerRight').run; return [hashState(r.state), JSON.stringify(r.state.trail)]; });
+  assert.deepEqual(twice[0], twice[1]);
+  // drawing into a recording context never throws and never mutates the trail
+  const before = JSON.stringify(s.trail); const rec = recCtx(); drawFrame(rec.ctx, s);
+  assert.equal(JSON.stringify(s.trail), before);
+  say(`L4: trail capped at ${tx.trail.points} points / ${tx.trail.metres} m after 15 s of cruising; unchanged on foot; plainState + retry round trip equal`);
+});
+
+// ---------- review round 2: reduced motion through start, trail breaks on relocation, weather clock through save ----------
+test('R1 reduced motion requested at boot survives New and Continue: no bank, no cloud lag', () => {
+  for (const how of ['new', 'continue']) {
+    const r = makeRun(); r.state.reduced = true;
+    if (how === 'continue') { const prior = makeRun(); startNew(prior); saveDock(prior.state); }
+    step(r, 2);
+    if (how === 'continue') { assert.equal(r.state.canContinue, true); clickBox(r, 'continue'); } else startNew(r);
+    assert.equal(r.state.screen, 'play');
+    assert.equal(r.state.reduced, true, how + ': reduced still true after start');
+    // drive and steer at speed on the road
+    toDock(r, -1); dispatch(r, { job: 0 }); step(r, 2);
+    placeOnEdge(r, 0, 100, 0);
+    setHeld(r, new Set(['KeyW'])); step(r, 150); setHeld(r, new Set(['KeyW', 'KeyD'])); step(r, 30);
+    const tx = r.text();
+    assert.ok(Math.abs(tx.skiff.speed) > 10 && tx.skiff.steer > 0.5, 'actually steering at speed');
+    assert.equal(tx.skiff.bank, 0, how + ': no bank under reduced motion');
+    assert.ok(Math.abs(tx.tether.lagX - (-tx.tether.taut * 10)) < 0.11 && tx.tether.lagY === 0, how + ': no steer/accel cloud lag ' + JSON.stringify(tx.tether));
+    assert.equal(r.state.reduced, true);
+  }
+  say('R1: state.reduced=true before New and before Continue stays true; steering at speed gives bank 0 and no steer/accel lag');
+});
+
+test('R2 dispatch relocating the skiff breaks the trail (and so does retry/resume consistency)', () => {
+  const run = makeRun(); startNew(run); toDock(run, -1);
+  // lay a trail far from the dock, then walk back within the 70 m accept radius with the skiff parked 40 m from its slot
+  const d = dockOf(run.state.world, -1), s = run.state.skiff;
+  Object.assign(s, { x: d.slot.x + 40, y: d.slot.y, v: 0, heading: 90, parked: false }); Object.assign(run.state.courier, { x: s.x, y: s.y, aboard: true, heading: 90 });
+  setHeld(run, new Set(['KeyW'])); step(run, 150); setHeld(run, new Set(['Space'])); step(run, 120); setHeld(run, new Set());
+  s.x = d.slot.x + 40; s.y = d.slot.y; // parked 40 m from the slot: dispatch will move it
+  s.v = 0; s.parked = true; run.state.courier.aboard = false;
+  assert.ok(run.state.trail.length > 10, 'a trail exists before dispatch: ' + run.state.trail.length);
+  const old = run.state.trail.map((p) => ({ ...p }));
+  Object.assign(run.state.courier, { x: d.board.x + 4, y: d.board.y, v: 0 });
+  step(run, 25); tapKey(run, 'KeyE'); assert.equal(run.state.screen, 'board');
+  clickBox(run, 'job-0'); clickBox(run, 'accept');
+  assert.ok(run.state.task, 'accepted');
+  assert.ok(Math.hypot(s.x - d.slot.x, s.y - d.slot.y) < 1e-9, 'skiff relocated to the dock slot');
+  assert.equal(run.state.trail.length, 0, 'trail reset at the relocation');
+  assert.ok(old.some((p) => Math.hypot(p.x - s.x, p.y - s.y) > 20), 'the old marks were far from the new position');
+  // the first mark after dispatch starts at the new position and does not connect to the old ones
+  placeOnEdge(run, 0, 20, 0); setHeld(run, new Set(['KeyW'])); step(run, 90); setHeld(run, new Set());
+  const tr = run.state.trail;
+  assert.ok(tr.length >= 2 && tr.every((p) => !old.some((o) => o.x === p.x && o.y === p.y)), 'only new marks');
+  for (let i = 1; i < tr.length; i++) assert.ok(Math.hypot(tr[i].x - tr[i - 1].x, tr[i].y - tr[i - 1].y) < 12, 'new trail is continuous');
+  // retry restores the (empty at accept time) snapshot trail; resume starts empty
+  const snapTrail = JSON.parse(JSON.stringify(run.state.snapshot.trail));
+  retryJob(run.state); assert.deepEqual(run.state.trail, snapTrail); assert.equal(snapTrail.length, 0);
+  say('R2: accept with the skiff parked 40 m off-slot clears the trail; new marks start at the dock; retry snapshot trail is empty');
+});
+
+test('R3 drawTracks splits the ribbon at a rejected projection instead of joining two stretches', () => {
+  const run = cruiseRun(), s = run.state;
+  assert.ok(s.trail.length >= 10);
+  const fills = () => { const rec = recCtx(); drawTracks(rec.ctx, s); return rec.calls.filter((c) => c[0] === 'fill').length - rec.calls.filter((c) => c[0] === 'arc').length; }; // spray puffs are arc fills; count ribbon fills only
+  const whole = fills();
+  assert.equal(whole, 2, 'one ribbon per runner');
+  // push one mid-trail mark behind the camera far enough that the ground projection rejects it
+  const mid = Math.floor(s.trail.length / 2), keep = s.trail[mid];
+  s.trail[mid] = { x: keep.x - Math.sin(s.skiff.heading * Math.PI / 180) * 4000, y: keep.y + Math.cos(s.skiff.heading * Math.PI / 180) * 4000, h: keep.h };
+  const cam = cameraView(s), g = projectGround(cam, s.trail[mid].x, s.trail[mid].y);
+  assert.ok(!g || g.sy > 900, 'the injected mark is rejected by the projection');
+  assert.equal(fills(), 4, 'two separate ribbons per runner, not one joined across the gap');
+  s.trail[mid] = keep;
+  say('R3: a rejected projection mid-trail turns 2 ribbon fills into 4 (split), an intact trail stays 2');
+});
+
+test('R4 weather phase and seconds-left survive a save at tick > 0 (tick 5228 in dust) and Continue', () => {
+  const a = makeRun(); startNew(a);
+  a.state.progress.dockAt = 1; a.state.progress.done[0] = true; a.state.progress.bloomed[0] = true;
+  a.state.tick = 5228; a.state.weatherOffset = 0;
+  const before = phaseAt(clockSeconds(a.state));
+  assert.equal(before.phase, 'dust');
+  assert.ok(saveDock(a.state));
+  const b = makeRun(); step(b, 2); assert.equal(b.state.canContinue, true); clickBox(b, 'continue');
+  assert.equal(b.state.screen, 'play'); assert.equal(b.state.tick, 0, 'the resumed journey restarts its tick');
+  const after = phaseAt(clockSeconds(b.state));
+  assert.equal(after.phase, before.phase);
+  assert.ok(Math.abs(after.left - before.left) < 1, `seconds left ${after.left} vs ${before.left}`);
+  // a wait offset plus a non-zero tick combine too, and an old-format save (tick 0 offset) is unchanged
+  a.state.weatherOffset = 30; a.state.tick = 600; const b2 = phaseAt(clockSeconds(a.state)); saveDock(a.state);
+  const c = makeRun(); step(c, 2); clickBox(c, 'continue'); const c2 = phaseAt(clockSeconds(c.state));
+  assert.ok(c2.phase === b2.phase && Math.abs(c2.left - b2.left) < 1);
+  a.state.tick = 0; a.state.weatherOffset = 77.25; saveDock(a.state);
+  const d = makeRun(); step(d, 2); clickBox(d, 'continue'); assert.equal(d.state.weatherOffset, 77.25, 'tick-0 saves keep the plain offset');
+  say(`R4: save in dust at tick 5228 (left ${before.left.toFixed(2)} s) resumes ${after.phase} with ${after.left.toFixed(2)} s left; offset+tick combined; tick-0 offset unchanged`);
 });
 
 void url; void PRICES;

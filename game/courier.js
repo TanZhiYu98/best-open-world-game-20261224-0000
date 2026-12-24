@@ -2,7 +2,7 @@
 // Rider: white goggles, plum scarf, twin runners. Cloud: scalloped, worried eyes, tethered by a >= 6 px rope.
 
 import { projectGround, cameraView, pxPerM, INK, CHALK, SAND, CLOUD } from './desertCamera.js';
-import { RIGS } from './vehicleDrive.js';
+import { RIGS, movementOf } from './vehicleDrive.js';
 import { JOBS, dockOf } from './taskBoard.js';
 import { drawFlower } from './landmarks.js';
 
@@ -45,9 +45,9 @@ export function drawCloudBody(ctx, x, y, r, frac, tick, pulse, calm) {
   }
 }
 
-function skiffShape(ctx, x, y, s, rig, tick, speed) {
+function skiffShape(ctx, x, y, s, rig, tick, speed, roll = 0) {
   const wide = rig === 'tank';
-  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  ctx.save(); ctx.translate(x, y); ctx.rotate(roll * Math.PI / 180); ctx.scale(s, s);
   ctx.fillStyle = 'rgba(22,41,68,0.28)'; ctx.beginPath(); ctx.ellipse(0, 12, wide ? 100 : 80, 14, 0, 0, 7); ctx.fill();
   for (const sx of [-1, 1]) {
     ctx.beginPath();
@@ -65,8 +65,8 @@ function skiffShape(ctx, x, y, s, rig, tick, speed) {
 
 // Standing figure, ~167 px tall at scale 1, base at (x, y).
 function figure(ctx, x, y, s, tick, o) {
-  const { walk = 0, scarfSpeed = 0, arm = null, calm = false } = o;
-  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  const { walk = 0, scarfSpeed = 0, arm = null, calm = false, tilt = 0 } = o;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(tilt * Math.PI / 180); ctx.scale(s, s);
   const sw = Math.sin(tick * 0.3) * walk;
   ctx.lineCap = 'round'; ctx.lineJoin = 'round';
   // legs
@@ -105,9 +105,9 @@ export function drawRider(ctx, state) {
   if (c.aboard) {
     const sp = Math.abs(s.v) / RIGS[s.rig].salt;
     const lean = calm ? 0 : Math.sin(t * 0.05) * 1.5;
-    skiffShape(ctx, 640, 596, 1, s.rig, t, Math.abs(s.v));
-    const rope = state.cloud ? ropePoints(state, 640, 480) : null;
-    figure(ctx, 640 + lean, 590, 1, t, { scarfSpeed: sp, arm: rope ? { x: -92, y: -112 } : null, calm });
+    const bank = movementOf(state).bankDeg;
+    skiffShape(ctx, 640, 596, 1, s.rig, t, Math.abs(s.v), bank * HULL_ROLL);
+    figure(ctx, 640 + lean, 590, 1, t, { scarfSpeed: sp, arm: state.cloud ? FIST : null, calm, tilt: bank });
     return;
   }
   const work = cam.mode === 'work';
@@ -116,11 +116,93 @@ export function drawRider(ctx, state) {
   figure(ctx, sx, sy, sc, t, { walk: c.walking && !calm ? 0.9 : 0.1, scarfSpeed: 0.1, arm: state.task?.hook?.on ? { x: 30, y: -150 } : null, calm });
 }
 
-// Cloud anchor and rope sag for the aboard view (cloud lives at screen (360,470); rope leaves the fist).
-function ropePoints(state, fx, fy) {
-  const taut = Math.min(1, Math.abs(state.skiff.v) / 18);
-  const sx = fx - 92 + 0, sy = fy + 3;
-  return { sx, sy, cx: 360 + 100, cy: 470 + 4, sag: 26 * (1 - taut) + 4, lagX: -taut * 10 };
+// Cloud pose for the aboard view: home at screen (360,470). Straight cruise is the cover pose (taut from speed alone);
+// a turn swings the cloud to the outside (lagX opposite the steer), acceleration pulls the rope taut and drags the cloud
+// back, braking slackens it and lets the cloud surge toward the rider. A pure function of state, so tests read the same numbers.
+export function tetherPose(state) {
+  const mv = movementOf(state), taut = Math.min(1, Math.abs(state.skiff.v) / 18);
+  const r1 = (n) => Math.round(n * 10) / 10;
+  return {
+    taut: Math.round(taut * 1000) / 1000,
+    lagX: r1(-taut * 10 - mv.steerEff * 78 - mv.accelUnit * 10),
+    lagY: r1(mv.accelUnit * 8),
+    sag: r1(Math.max(3, Math.min(54, 26 * (1 - taut) + 4 - mv.accelUnit * 14))),
+  };
+}
+
+const HULL_ROLL = 0.5;                 // the hull rolls half as far as the rider leans
+const FIST = { x: -92, y: -112 };      // the rope hand, in the rider's own (leaning) frame
+// Fist position on screen: the rider's base (640 + sway, 590) plus FIST rotated by the lean.
+function fistAt(bankDeg, lean) {
+  const a = bankDeg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+  return { x: 640 + lean + FIST.x * c - FIST.y * s, y: 590 + FIST.x * s + FIST.y * c };
+}
+
+// Twin runner tracks: the skiff's recorded path projected on the ground, drawn under the world sprites.
+// Both runners are a screen-space ribbon whose half-gap and width follow the skiff sprite's own scale (85 m / depth).
+export function drawTracks(ctx, state) {
+  const tr = state.trail, cam = cameraView(state);
+  if (tr.length < 2 || cam.mode === 'work' || cam.mode === 'reward') return;
+  const pts = [];
+  let seg = 0, gap = false;
+  for (let i = tr.length - 1; i >= 0; i--) {
+    const g = projectGround(cam, tr[i].x, tr[i].y);
+    if (!g || g.sy > 900) { gap = true; continue; }
+    if (gap && pts.length) seg++; // a rejected projection splits the ribbon: never join two disconnected stretches
+    gap = false;
+    pts.push({ x: g.sx, y: g.sy, d: g.d, age: tr.length - 1 - i, seg });
+  }
+  if (pts.length < 3) return;
+  // the newest mark sits under the sprite: slide the whole path so the camera's yaw lag cannot detach it
+  if (state.courier.aboard) { const dx = 640 - pts[0].x; for (const p of pts) p.x += dx; }
+  const norm = pts.map((p, i) => {
+    const a = pts[i > 0 && pts[i - 1].seg === p.seg ? i - 1 : i], b = pts[i < pts.length - 1 && pts[i + 1].seg === p.seg ? i + 1 : i];
+    const tx = b.x - a.x, ty = b.y - a.y, len = Math.hypot(tx, ty) || 1;
+    return { x: ty / len, y: -tx / len };
+  });
+  const y0 = pts[0].y, y1 = Math.max(pts[pts.length - 1].y, y0 + 1);
+  const grad = ctx.createLinearGradient(0, y0, 0, y1);
+  let last = 0;
+  for (let i = 0; i < pts.length; i += 2) {
+    const at = Math.max(last, Math.min(1, (pts[i].y - y0) / (y1 - y0)));
+    last = at;
+    grad.addColorStop(at, `rgba(58,30,12,${(0.97 * (1 - Math.pow(pts[i].age / 80, 0.6))).toFixed(3)})`);
+  }
+  ctx.save();
+  ctx.fillStyle = grad;
+  for (const side of [-1, 1]) {
+    const edge = (sgn) => pts.map((p, i) => {
+      const gap = 40 * 85 / p.d, w = Math.max(6, 11 * 85 / p.d) * sgn;
+      return { x: p.x + norm[i].x * (side * gap + w), y: p.y + norm[i].y * (side * gap + w) };
+    });
+    const outer = edge(1), inner = edge(-1);
+    for (let a = 0; a < pts.length;) {
+      let b = a; while (b + 1 < pts.length && pts[b + 1].seg === pts[a].seg) b++;
+      if (b - a >= 1) {
+        ctx.beginPath(); ctx.moveTo(outer[a].x, outer[a].y);
+        for (let i = a + 1; i <= b; i++) ctx.lineTo(outer[i].x, outer[i].y);
+        for (let i = b; i >= a; i--) ctx.lineTo(inner[i].x, inner[i].y);
+        ctx.closePath(); ctx.fill();
+      }
+      a = b + 1;
+    }
+  }
+  // sand spray: deterministic puffs thrown off both runners, keyed to speed and steer (state and tick only), fanned wider on the outside of a turn
+  const mv = movementOf(state);
+  if (state.courier.aboard && mv.speedFrac > 0.15) {
+    for (const side of [-1, 1]) {
+      const outer = side * mv.steerEff > 0 ? 0 : 1;
+      for (let i = 0; i < 9; i++) {
+        const k = Math.min(pts.length - 1, i * 2), p = pts[k], ph = i / 8;
+        const wob = state.reduced ? 0 : Math.sin(i * 5.1 + state.tick * 0.31 + side) * 4;
+        const x = p.x + norm[k].x * side * 40 * 85 / p.d + side * ph * (14 + 26 * Math.abs(mv.steerEff) * (outer ? 1 : 0.4)) - mv.steerEff * ph * 30 + wob;
+        const y = p.y - 4 + ph * 10 - (1 - ph) * 3;
+        ctx.fillStyle = `rgba(247,226,176,${(0.9 * (1 - ph * 0.8) * Math.min(1, mv.speedFrac * 1.6)).toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(x, y, (6 + ph * 20 * (0.6 + mv.speedFrac)) * (outer ? 1.3 : 1), 0, 7); ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
 }
 
 export function drawTether(ctx, state) {
@@ -130,9 +212,10 @@ export function drawTether(ctx, state) {
   const frac = cl.rain / cl.cap;
   if (cam.mode === 'work' && state.task) return; // drawWorkScene owns this view
   if (state.courier.aboard && cam.mode !== 'reward') {
-    const r = 100 * (0.82 + 0.18 * frac), p = ropePoints(state, 640, 480);
-    drawCloudBody(ctx, 360 + p.lagX, 470, r, frac, t, cl.pulse, state.reduced);
-    const a = { x: 640 - 92, y: 590 - 112 }, b = { x: 360 + r * 0.72 + p.lagX, y: 470 + 18 };
+    const r = 100 * (0.82 + 0.18 * frac), p = tetherPose(state);
+    const lean = state.reduced ? 0 : Math.sin(t * 0.05) * 1.5;
+    drawCloudBody(ctx, 360 + p.lagX, 470 + p.lagY, r, frac, t, cl.pulse, state.reduced);
+    const a = fistAt(movementOf(state).bankDeg, lean), b = { x: 360 + r * 0.72 + p.lagX, y: 470 + 18 + p.lagY };
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo((a.x + b.x) / 2, (a.y + b.y) / 2 + p.sag, b.x, b.y);
     ctx.strokeStyle = INK; ctx.lineWidth = 11; ctx.lineCap = 'round'; ctx.stroke();
     ctx.strokeStyle = '#F4E6B8'; ctx.lineWidth = 7; ctx.stroke();

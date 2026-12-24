@@ -14,7 +14,9 @@ export const saveConfig = { enabled: true };
 
 export function saveDock(state) {
   if (!saveConfig.enabled) return null;
-  const blob = JSON.stringify({ v: 1, progress: state.progress, weatherOffset: state.weatherOffset });
+  // A resumed journey restarts its tick at 0, so the saved offset is the effective clock now (tick/60 + offset):
+  // phase and seconds-left after Continue match the moment of the save. At tick 0 this is the plain offset.
+  const blob = JSON.stringify({ v: 1, progress: state.progress, weatherOffset: Math.round((state.weatherOffset + state.tick / 60) * 1000) / 1000 });
   memory.blob = blob;
   try { globalThis.localStorage?.setItem(KEY, blob); } catch { /* blocked storage: memory copy stays */ }
   return blob;

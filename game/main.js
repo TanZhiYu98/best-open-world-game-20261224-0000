@@ -3,13 +3,13 @@
 // Draw never mutates the simulation.
 
 import { SEED, buildDesert, nearestRoad, edgeFrame, bearingOf, MAJOR_NAMES, sampleRoad } from './worldMap.js';
-import { driveSkiff, walkCourier, boardOrPark, surfaceOf, RIGS } from './vehicleDrive.js';
+import { driveSkiff, walkCourier, boardOrPark, surfaceOf, settleSkiff, movementOf, trailStats, RIGS } from './vehicleDrive.js';
 import { towCloud, resolveStops, waterFlower, socketOf, socketGuide } from './cloudDelivery.js';
 import { JOBS, dockOf, isAvailable, abandonJob } from './taskBoard.js';
 import { pinRoute, paintRibbon, paintFork, paintSocketRing, routeFor, forkLabels } from './routeRibbon.js';
 import { stepCamera, drawTerrain, drawRoads, cameraView } from './desertCamera.js';
 import { drawWorld, crownFlags } from './landmarks.js';
-import { drawRider, drawTether, worldActors, boardSprites, drawWorkScene } from './courier.js';
+import { drawRider, drawTether, drawTracks, tetherPose, worldActors, boardSprites, drawWorkScene } from './courier.js';
 import { phaseAt, clockSeconds, drawDust } from './weatherCycle.js';
 import { moveMail, makeMail } from './npcTraffic.js';
 import { drawAtlas, drawMinimap, pinBoxId } from './mapHud.js';
@@ -22,8 +22,8 @@ export function createState(seed = SEED) {
   return {
     seed, world: buildDesert(seed), tick: 0, frame: 0, screen: 'menu', prevScreen: 'menu', weatherOffset: 0,
     courier: { x: 2, y: 8, heading: 30, v: 0, aboard: false, walking: false },
-    skiff: { x: 10, y: 12, heading: 0, v: 0, wind: 4, windCap: 4, rig: 'dart', parked: true, boosting: false },
-    cloud: null, task: null, pin: { major: 0, branch: 'salt' }, progress: freshProgress(),
+    skiff: { x: 10, y: 12, heading: 0, v: 0, wind: 4, windCap: 4, rig: 'dart', parked: true, boosting: false, steer: 0, accel: 0 },
+    trail: [], cloud: null, task: null, pin: { major: 0, branch: 'salt' }, progress: freshProgress(),
     camera: { heading: 30, mode: 'menu', still: 0 }, mail: makeMail(), toast: { text: '', ticks: 0 },
     board: { at: -1, job: 0, rig: 'dart', branch: 'salt' }, focusId: 'new', canContinue: false,
     reward: null, fail: null, snapshot: null, road: null, reduced: false, mapSel: 0, confirmReset: false, manual: false,
@@ -39,11 +39,14 @@ export function pointerEvent(input, type, x, y) {
   input.pointer.x = x; input.pointer.y = y;
   if (type === 'down') { input.pointer.down = true; input.clicks.push({ x, y }); } else if (type === 'up') input.pointer.down = false;
 }
-export const blurInput = (input) => { input.keys = {}; input.pointer.down = false; };
+// A lost focus drops everything queued: held keys, taps and clicks that would otherwise fire after the window returns.
+export const blurInput = (input) => { input.keys = {}; input.taps.length = 0; input.clicks.length = 0; input.pointer.down = false; };
 
 function startJourney(state, resume) {
   const fresh = createState(state.seed);
+  const { reduced, manual } = state; // boot-time preferences survive a new or continued journey
   for (const k of Object.keys(fresh)) if (k !== 'world') state[k] = fresh[k];
+  state.reduced = reduced; state.manual = manual;
   if (resume && resumeDock(state)) {
     const at = state.progress.dockAt, d = dockOf(state.world, at);
     state.skiff.x = d.slot.x; state.skiff.y = d.slot.y;
@@ -139,7 +142,7 @@ export function stepWorld(state, input) {
     const surface = road.onRoad ? surfaceOf(road.kind) : 'dunes';
     let moved = 0;
     if (c.aboard) moved = driveSkiff(state, keys, surface);
-    else { walkCourier(state, keys); sk.v = 0; }
+    else { walkCourier(state, keys); sk.v = 0; settleSkiff(sk); }
     towCloud(state, moved, surface);
     resolveStops(state);
     waterFlower(state, input);
@@ -174,10 +177,13 @@ export function renderGameToText(state) {
     .map((o) => ({ id: o.q.id, kind: o.q.kind, name: o.q.name, dist: r2(o.d), bearing: r2((bearingOf(o.q.x - c.x, o.q.y - c.y) + 360) % 360) }));
   const route = state.screen === 'play' || state.screen === 'map' ? routeFor(state) : null;
   const dock = nearDispatcher(state);
+  const mv = movementOf(state), tp = state.cloud ? tetherPose(state) : null;
   return {
     tick: state.tick, frame: state.frame, screen: state.screen, mode: state.camera.mode,
     pose: { x: r2(c.x), y: r2(c.y), heading: r2(c.heading), aboard: c.aboard, walking: c.walking, metresNorth: r2(-c.y) },
-    skiff: { x: r2(sk.x), y: r2(sk.y), heading: r2(sk.heading), speed: r2(sk.v), rig: sk.rig, wind: r2(sk.wind), windCap: sk.windCap, parked: sk.parked, distToCourier: r2(Math.hypot(sk.x - c.x, sk.y - c.y)), bearing: r2((bearingOf(sk.x - c.x, sk.y - c.y) + 360) % 360) },
+    skiff: { steer: mv.steer, bank: mv.bankDeg, accel: mv.accel, x: r2(sk.x), y: r2(sk.y), heading: r2(sk.heading), speed: r2(sk.v), rig: sk.rig, wind: r2(sk.wind), windCap: sk.windCap, parked: sk.parked, distToCourier: r2(Math.hypot(sk.x - c.x, sk.y - c.y)), bearing: r2((bearingOf(sk.x - c.x, sk.y - c.y) + 360) % 360) },
+    tether: tp ? { lagX: tp.lagX, lagY: tp.lagY, sag: tp.sag, taut: tp.taut } : null,
+    trail: trailStats(state),
     rain: state.cloud ? { value: r2(state.cloud.rain), cap: state.cloud.cap, delta: r2(state.cloud.delta) } : null,
     task: t ? {
       job: t.job, name: JOBS[t.job].name, rig: t.rig, branch: t.branch, need: t.need, startTick: t.startTick,
@@ -201,7 +207,7 @@ export function renderGameToText(state) {
 
 // Compact FNV-1a over the fields that define a run.
 export function hashState(state) {
-  const s = JSON.stringify([state.tick, state.screen, state.courier, state.skiff, state.cloud, state.task, state.progress, state.weatherOffset, state.mail.map((m) => Math.round(m.s))]);
+  const s = JSON.stringify([state.tick, state.screen, state.courier, state.skiff, state.trail, state.cloud, state.task, state.progress, state.weatherOffset, state.mail.map((m) => Math.round(m.s))]);
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
   return (h >>> 0).toString(16);
@@ -218,6 +224,7 @@ export function drawFrame(ctx, state) {
   else {
     if (state.task || state.screen === 'play') paintRibbon(ctx, state);
     paintSocketRing(ctx, state);
+    if (state.screen !== 'menu') drawTracks(ctx, state);
     const flags = state.screen === 'play' ? new Set(visibleCrownFlags(state).map((b) => b.id)) : null;
     drawWorld(ctx, state, [...worldActors(state, cam, ctx), ...boardSprites(state, cam, ctx)], flags);
     if (state.screen !== 'menu') { drawRider(ctx, state); drawTether(ctx, state); }

@@ -2,12 +2,12 @@
   "seed": 2412,
   "viewport": [1280, 720],
   "tickHz": 60,
-  "note": "Tapes are replayed by tools/browser.mjs through real CDP key/mouse events and window.advanceTime; the page is loaded with ?shot=NN, which freezes requestAnimationFrame and saving. Closed-loop 'pilot' steps re-read render_game_to_text every 3 ticks and send real key events.",
+  "note": "Tapes are replayed by tools/browser.mjs through real CDP key/mouse events and window.advanceTime; the page is loaded with ?shot=NN, which freezes requestAnimationFrame and saving. Closed-loop 'pilot' steps re-read render_game_to_text every 3 ticks and send real key events; 'hold' steps press keys that stay down through the capture. Hashes changed from the first submission because the state now carries steer, accel and the track trail; screenshots 02-04 are byte-identical to the earlier files (the atlas, the pour and the reward views draw neither the lean nor the tracks).",
   "captured": "recorded from tools/browser.mjs shots on 2026-12-24; captureTick is state.tick at the moment of capture (menus freeze it), stateHash is render_game_to_text().hash",
   "shots": {
     "01": {
       "file": "screenshots/01-crossing.jpg",
-      "captureTick": 440, "stateHash": "449651a", "bytes": 132333,
+      "captureTick": 492, "stateHash": "11cc239b", "bytes": 135442, "movement": "mid S-turn: a 24-tick left then a 28-tick right steer is still held at capture, so the rider banks about 19 degrees right, the cloud swings about 77 px to the outside (left) on a taut diagonal rope, and the runner tracks curve with sand spray",
       "steps": [
         { "do": "click", "id": "new" },
         { "do": "wait", "ticks": 20 },
@@ -15,12 +15,14 @@
         { "do": "click", "id": "accept" },
         { "do": "wait", "ticks": 20 },
         { "do": "tap", "code": "KeyQ" },
-        { "do": "pilot", "until": { "metresNorth": 120 }, "plan": {} }
+        { "do": "pilot", "until": { "metresNorth": 120 }, "plan": {} },
+        { "do": "hold", "codes": ["KeyW", "KeyA"], "ticks": 24 },
+        { "do": "hold", "codes": ["KeyW", "KeyD"], "ticks": 28 }
       ]
     },
     "02": {
       "file": "screenshots/02-atlas.jpg",
-      "captureTick": 440, "stateHash": "d03f89f6", "bytes": 134001,
+      "captureTick": 440, "stateHash": "5b43913f", "bytes": 134001,
       "steps": [
         { "do": "click", "id": "new" },
         { "do": "wait", "ticks": 20 },
@@ -35,7 +37,7 @@
     },
     "03": {
       "file": "screenshots/03-rain.jpg",
-      "captureTick": 5228, "stateHash": "77448dfd", "bytes": 91376, "weatherAtCapture": "dust phase is active: the dew Dart trip outlasts the 75 s clear window",
+      "captureTick": 5228, "stateHash": "9c74a6b", "bytes": 91376, "weatherAtCapture": "dust phase is active: the dew Dart trip outlasts the 75 s clear window",
       "steps": [
         { "do": "click", "id": "new" },
         { "do": "wait", "ticks": 20 },
@@ -49,7 +51,7 @@
     },
     "04": {
       "file": "screenshots/04-bloom.jpg",
-      "captureTick": 9195, "stateHash": "19db91bc", "bytes": 114246,
+      "captureTick": 9195, "stateHash": "3238a6f4", "bytes": 114246,
       "steps": [
         { "do": "click", "id": "new" },
         { "do": "wait", "ticks": 20 },

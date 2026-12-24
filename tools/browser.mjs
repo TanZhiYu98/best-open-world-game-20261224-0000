@@ -137,6 +137,11 @@ export async function replayJourney(page, steps) {
       Object.assign(info.held, r.held);
       if (s.until.hookHold === undefined) await releaseAll(page, r.held);
       info.held = r.held;
+    } else if (s.do === 'hold') {
+      // real key-downs that stay down through the capture (a frame taken mid-manoeuvre); a later 'release' lets go
+      for (const code of [...info.held]) if (!s.codes.includes(code)) { await page.keyUp(code); info.held.delete(code); }
+      for (const code of s.codes) if (!info.held.has(code)) { await page.keyDown(code); info.held.add(code); }
+      await page.adv(s.ticks);
     } else if (s.do === 'walkToSkiff') {
       // real keys on foot: turn toward the parked skiff, walk until within 6 m
       const held = new Set();
@@ -195,6 +200,10 @@ export async function runChain({ quiet = false } = {}) {
     // drive, brake, park
     await page.keyDown('KeyW'); await page.adv(120); tx = await page.text();
     check('W moves the skiff', tx.skiff.speed > 5, `${tx.skiff.speed} m/s`);
+    await page.keyDown('KeyD'); await page.adv(24); tx = await page.text();
+    check('real D key banks the rider and swings the cloud outward', tx.skiff.bank > 4 && tx.skiff.steer > 0.7 && tx.tether.lagX < -20 && tx.trail.points > 3, `bank ${tx.skiff.bank} deg, lagX ${tx.tether.lagX}, trail ${tx.trail.points} pts`);
+    await page.keyUp('KeyD'); await page.adv(60); tx = await page.text();
+    check('releasing D straightens the lean', Math.abs(tx.skiff.bank) < 0.5, `bank ${tx.skiff.bank} deg`);
     await page.keyUp('KeyW'); await page.keyDown('Space'); await page.adv(90); await page.keyUp('Space'); tx = await page.text();
     check('Space brakes to a stop', tx.skiff.speed < 0.5, `${tx.skiff.speed} m/s`);
     await page.tap('KeyQ'); await page.adv(2); tx = await page.text();
