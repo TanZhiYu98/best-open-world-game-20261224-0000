@@ -1,0 +1,10 @@
+/* One 1280x720 canvas, letterboxed to the window. The page itself is only a night-blue frame around it. */
+:root { --frame: #0d1a2c; --focus: #FFE34A; color-scheme: dark; }
+html, body { margin: 0; height: 100%; background: var(--frame); overflow: hidden; overscroll-behavior: none; }
+#game {
+  display: block; width: 100vw; height: 100vh; height: 100dvh; object-fit: contain;
+  touch-action: none; cursor: default; outline: none; user-select: none; -webkit-user-select: none;
+}
+#game:focus-visible { outline: 4px solid var(--focus); outline-offset: -4px; }
+/* the canvas has no hover effects or animated page chrome, so reduced motion needs nothing more here;
+   main.js reads the same media query and courier.js calms the cloud, rope and walk cycle when it is set */

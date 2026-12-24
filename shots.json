@@ -1,0 +1,76 @@
+{
+  "seed": 2412,
+  "viewport": [1280, 720],
+  "tickHz": 60,
+  "note": "Tapes are replayed by tools/browser.mjs through real CDP key/mouse events and window.advanceTime; the page is loaded with ?shot=NN, which freezes requestAnimationFrame and saving. Closed-loop 'pilot' steps re-read render_game_to_text every 3 ticks and send real key events.",
+  "captured": "recorded from tools/browser.mjs shots on 2026-12-24; captureTick is state.tick at the moment of capture (menus freeze it), stateHash is render_game_to_text().hash",
+  "shots": {
+    "01": {
+      "file": "screenshots/01-crossing.jpg",
+      "captureTick": 440, "stateHash": "449651a", "bytes": 131960,
+      "steps": [
+        { "do": "click", "id": "new" },
+        { "do": "wait", "ticks": 20 },
+        { "do": "tap", "code": "KeyE" },
+        { "do": "click", "id": "accept" },
+        { "do": "wait", "ticks": 20 },
+        { "do": "tap", "code": "KeyQ" },
+        { "do": "pilot", "until": { "metresNorth": 120 }, "plan": {} }
+      ]
+    },
+    "02": {
+      "file": "screenshots/02-atlas.jpg",
+      "captureTick": 440, "stateHash": "d03f89f6", "bytes": 126363,
+      "steps": [
+        { "do": "click", "id": "new" },
+        { "do": "wait", "ticks": 20 },
+        { "do": "tap", "code": "KeyE" },
+        { "do": "click", "id": "accept" },
+        { "do": "wait", "ticks": 20 },
+        { "do": "tap", "code": "KeyQ" },
+        { "do": "pilot", "until": { "metresNorth": 120 }, "plan": {} },
+        { "do": "tap", "code": "KeyM" },
+        { "do": "click", "id": "branch-dew" }
+      ]
+    },
+    "03": {
+      "file": "screenshots/03-rain.jpg",
+      "captureTick": 5228, "stateHash": "77448dfd", "bytes": 91475, "weatherAtCapture": "dust phase is active: the dew Dart trip outlasts the 75 s clear window",
+      "steps": [
+        { "do": "click", "id": "new" },
+        { "do": "wait", "ticks": 20 },
+        { "do": "tap", "code": "KeyE" },
+        { "do": "click", "id": "br-dew" },
+        { "do": "click", "id": "accept" },
+        { "do": "wait", "ticks": 20 },
+        { "do": "tap", "code": "KeyQ" },
+        { "do": "pilot", "until": { "hookHold": 72 }, "plan": {} }
+      ]
+    },
+    "04": {
+      "file": "screenshots/04-bloom.jpg",
+      "captureTick": 9195, "stateHash": "19db91bc", "bytes": 114156,
+      "steps": [
+        { "do": "click", "id": "new" },
+        { "do": "wait", "ticks": 20 },
+        { "do": "tap", "code": "KeyE" },
+        { "do": "click", "id": "accept" },
+        { "do": "wait", "ticks": 20 },
+        { "do": "tap", "code": "KeyQ" },
+        { "do": "pilot", "until": { "screen": "reward" }, "plan": {} },
+        { "do": "wait", "ticks": 250 },
+        { "do": "walkToSkiff" },
+        { "do": "tap", "code": "KeyE" },
+        { "do": "click", "id": "job-6" },
+        { "do": "click", "id": "rig-tank" },
+        { "do": "click", "id": "br-salt" },
+        { "do": "click", "id": "wait-clear" },
+        { "do": "click", "id": "accept" },
+        { "do": "walkToSkiff" },
+        { "do": "tap", "code": "KeyQ" },
+        { "do": "pilot", "until": { "screen": "reward" }, "plan": { "boost": true } },
+        { "do": "wait", "ticks": 100 }
+      ]
+    }
+  }
+}
