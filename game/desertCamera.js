@@ -53,7 +53,8 @@ export function stepCamera(state, input) {
     target = (bearingOf(f.x - c.x, f.y - c.y) + 360) % 360; tau = 0.5;
   } else if (hook) {
     mode = 'work';
-    const f = world.majors[state.pin.major], a = bearingOf(f.x - c.x, f.y - c.y);
+    // the flower being poured into (job target), not whatever the atlas happens to have pinned
+    const jid = state.task.job, f = world.majors[jid < 6 ? jid : (jid - 5) % 6], a = bearingOf(f.x - c.x, f.y - c.y);
     target = (a - 90 + 360) % 360; tau = 0.5;
   } else if (cam.still >= 20) {
     const v = vistaHeading(world, state);
@@ -114,7 +115,7 @@ export function drawTerrain(ctx, state) {
       const [dx, dy] = dirOf(cam.heading + rel);
       const px = cam.x + dx * dist, py = cam.y + dy * dist;
       let col;
-      if (Math.hypot(px, py) > R_DISK) col = mix('#B9D4E4', haze, 0.5); // past the cliff: open sky and mist
+      if (Math.hypot(px, py) > R_DISK) col = mix('#F2D9AC', '#F7E7C4', Math.min(1, fogAt(d) * 1.3)); // past the cliff: warm sunlit mist, not a grey void
       else {
         const sec = SECTORS[sectorOf(px, py)];
         const n = hash2(Math.floor(px / 38), Math.floor(py / 38)) * 0.6 + hash2(Math.floor(px / 150), Math.floor(py / 150)) * 0.4;

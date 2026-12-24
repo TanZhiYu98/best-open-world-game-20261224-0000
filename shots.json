@@ -7,7 +7,7 @@
   "shots": {
     "01": {
       "file": "screenshots/01-crossing.jpg",
-      "captureTick": 440, "stateHash": "449651a", "bytes": 131960,
+      "captureTick": 440, "stateHash": "449651a", "bytes": 132333,
       "steps": [
         { "do": "click", "id": "new" },
         { "do": "wait", "ticks": 20 },
@@ -20,7 +20,7 @@
     },
     "02": {
       "file": "screenshots/02-atlas.jpg",
-      "captureTick": 440, "stateHash": "d03f89f6", "bytes": 126363,
+      "captureTick": 440, "stateHash": "d03f89f6", "bytes": 134001,
       "steps": [
         { "do": "click", "id": "new" },
         { "do": "wait", "ticks": 20 },
@@ -35,7 +35,7 @@
     },
     "03": {
       "file": "screenshots/03-rain.jpg",
-      "captureTick": 5228, "stateHash": "77448dfd", "bytes": 91475, "weatherAtCapture": "dust phase is active: the dew Dart trip outlasts the 75 s clear window",
+      "captureTick": 5228, "stateHash": "77448dfd", "bytes": 91376, "weatherAtCapture": "dust phase is active: the dew Dart trip outlasts the 75 s clear window",
       "steps": [
         { "do": "click", "id": "new" },
         { "do": "wait", "ticks": 20 },
@@ -49,7 +49,7 @@
     },
     "04": {
       "file": "screenshots/04-bloom.jpg",
-      "captureTick": 9195, "stateHash": "19db91bc", "bytes": 114156,
+      "captureTick": 9195, "stateHash": "19db91bc", "bytes": 114246,
       "steps": [
         { "do": "click", "id": "new" },
         { "do": "wait", "ticks": 20 },

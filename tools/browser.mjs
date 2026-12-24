@@ -216,6 +216,14 @@ export async function runChain({ quiet = false } = {}) {
     await page.tap('KeyM'); await page.adv(2); tx = await page.text();
     check('M closes the atlas with the route preserved', tx.screen === 'play' && JSON.stringify(tx.route) === pinned, pinned);
 
+    // atlas selection: a mouse click and Enter agree, and the Spindle is a pin
+    await page.tap('KeyM'); await page.adv(2);
+    await page.clickBox('major-2'); await page.tap('Enter'); await page.adv(2); tx = await page.text();
+    check('atlas: click Crown then Enter keeps Crown pinned', tx.route?.pin.major === 2 && tx.mapSel === 2, `pin ${tx.route?.pin.major} sel ${tx.mapSel}`);
+    await page.clickBox('major-s'); await page.adv(2); tx = await page.text();
+    check('atlas: clicking the Spindle pins home', tx.route?.pin.major === -1, `pin ${tx.route?.pin.major}`);
+    await page.tap('KeyM'); await page.adv(2);
+
     // log and pause
     await page.tap('KeyJ'); await page.adv(2); tx = await page.text(); const inLog = tx.screen === 'log';
     await page.tap('KeyJ'); await page.adv(2); tx = await page.text();
@@ -253,7 +261,7 @@ async function main() {
   if (cmd === 'chain') {
     const r = await runChain();
     console.log(`chain: ${r.passed}/${r.total} passed`, r.failed.length ? 'FAILED: ' + r.failed.join('; ') : '');
-    console.log('skipped (not exercised): hold-release-resume pour, help screen, retry, win and reset, page reload, fullscreen, real dust-phase inspection, real window blur');
+    console.log('skipped (not exercised): hold-release-resume pour, help screen, retry, fail then Back to roam, socket ring in the real canvas, win and reset, page reload, fullscreen, real dust-phase inspection, real window blur');
     process.exit(r.failed.length ? 1 : 0);
   }
   if (cmd === 'shots') {

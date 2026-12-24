@@ -3,7 +3,7 @@
 
 import { R_DISK, MAJOR_NAMES, SECTORS, DEG, branchPolyline, sampleRoad } from './worldMap.js';
 import { INK, CHALK, SAND, GOLD } from './desertCamera.js';
-import { routeFor } from './routeRibbon.js';
+import { routeFor, branchLock } from './routeRibbon.js';
 import { JOBS, previewJob } from './taskBoard.js';
 
 const FONT = '"Trebuchet MS", "Segoe UI", Verdana, sans-serif';
@@ -13,12 +13,19 @@ export const MINI = { x: 1152, y: 592, r: 104 };
 export const worldToAtlas = (x, y) => ({ x: ATLAS.cx + x * ATLAS.sc, y: ATLAS.cy + y * ATLAS.sc });
 export const minimapBox = () => ({ id: 'minimap', x: MINI.x - MINI.r, y: MINI.y - MINI.r, w: MINI.r * 2, h: MINI.r * 2 });
 
+// Atlas pins: -1 is the Spindle (home), 0..5 the flowers. 'major-s' and 'major-0'..'major-5' are the box ids.
+export const pinBoxId = (k) => (k < 0 ? 'major-s' : 'major-' + k);
+export const pinFromBoxId = (id) => (id === 'major-s' ? -1 : /^major-[0-5]$/.test(id) ? +id.slice(6) : null);
+
 export function atlasBoxes(state) {
+  const lock = branchLock(state), want = state.task?.branch;
   const boxes = [
-    { id: 'branch-dew', x: 756, y: 372, w: 230, h: 60, label: 'Dew arch' },
-    { id: 'branch-salt', x: 1000, y: 372, w: 230, h: 60, label: 'Salt cut' },
+    { id: 'branch-dew', x: 756, y: 372, w: 230, h: 60, label: 'Dew arch', disabled: !!lock && want !== 'dew' },
+    { id: 'branch-salt', x: 1000, y: 372, w: 230, h: 60, label: 'Salt cut', disabled: !!lock && want !== 'salt' },
     { id: 'atlas-close', x: 1130, y: 20, w: 120, h: 52, label: 'Close' },
   ];
+  const sp = worldToAtlas(0, 0);
+  boxes.push({ id: 'major-s', x: sp.x - 30, y: sp.y - 30, w: 60, h: 60, label: 'Spindle' });
   state.world.majors.forEach((m, k) => {
     const p = worldToAtlas(m.x, m.y);
     boxes.push({ id: 'major-' + k, x: p.x - 30, y: p.y - 30, w: 60, h: 60, label: m.name });
@@ -82,7 +89,7 @@ export function atlasLabels(state) {
   const job = state.task ? JOBS[state.task.job] : null;
   const fromName = job ? (job.from < 0 ? 'Spindle' : MAJOR_NAMES[job.from]) : (state.progress.dockAt < 0 ? 'Spindle' : MAJOR_NAMES[state.progress.dockAt]);
   return {
-    title: 'Rain atlas', route: `${fromName} → ${MAJOR_NAMES[p.major]}`,
+    title: 'Rain atlas', route: p.major < 0 ? 'Home → Spindle' : `${fromName} → ${MAJOR_NAMES[p.major]}`,
     branch: p.branch === 'dew' ? 'Dew arch' : 'Salt cut', restored: `${state.progress.done.filter(Boolean).length}/12 restored`,
   };
 }
@@ -106,6 +113,8 @@ export function drawAtlas(ctx, state) {
   if (route) {
     drawPath(ctx, route.points, map); ctx.strokeStyle = INK; ctx.lineWidth = 24; ctx.stroke();
     ctx.strokeStyle = GOLD; ctx.lineWidth = 16; ctx.stroke();
+  }
+  if (route && p.major >= 0) {
     const next = JOBS[6 + p.major];
     const leg = branchPolyline(world, next.id, p.branch, 0, 1440);
     drawPath(ctx, leg, map); ctx.setLineDash([16, 14]); ctx.strokeStyle = INK; ctx.lineWidth = 12; ctx.stroke();
@@ -114,10 +123,18 @@ export function drawAtlas(ctx, state) {
     text(ctx, 'Next', mid.x, mid.y, 34, INK, 'center');
   }
   const sp = map(0, 0); spoolIcon(ctx, sp.x, sp.y, 18); text(ctx, 'Spindle', sp.x + 24, sp.y + 30, 26);
+  if (p.major < 0) { ctx.strokeStyle = GOLD; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(sp.x, sp.y, 32, 0, 7); ctx.stroke(); }
+  // keyboard focus: a dashed white-and-ink ring on the flower the arrow keys are on (the gold ring marks the pinned one)
+  const focusRing = (x, y, r) => {
+    ctx.setLineDash([9, 7]); ctx.strokeStyle = INK; ctx.lineWidth = 8; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.stroke();
+    ctx.strokeStyle = CHALK; ctx.lineWidth = 4; ctx.stroke(); ctx.setLineDash([]);
+  };
+  if (state.mapSel < 0) focusRing(sp.x, sp.y, 44);
   world.majors.forEach((m, k) => {
     const q = map(m.x, m.y);
     majorIcon(ctx, q.x, q.y, 27, k, state.progress.bloomed[k]);
     if (p.major === k) { ctx.strokeStyle = GOLD; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(q.x, q.y, 40, 0, 7); ctx.stroke(); }
+    if (state.mapSel === k) focusRing(q.x, q.y, 50);
     const big = k < 2, px = big ? 52 : 28;
     const lx = q.x, ly = k === 0 ? q.y - 62 : k === 3 ? q.y + 54 : q.y + (big ? 58 : 44);
     text(ctx, m.name, lx, ly, px, INK, 'center', 700, CHALK);
@@ -129,16 +146,26 @@ export function drawAtlas(ctx, state) {
   text(ctx, L.title, 760, 70, 56, CHALK);
   text(ctx, L.route, 760, 150, 50, GOLD);
   text(ctx, L.branch, 760, 220, 46, CHALK);
-  const job = JOBS.find((j) => j.to === p.major && (state.task ? j.id === state.task.job : j.from < 0 || j.from === state.progress.dockAt)) ?? JOBS[p.major];
-  const m = previewJob(state, job.id, state.task?.rig ?? state.skiff.rig, p.branch);
-  text(ctx, `${Math.round(m.length).toLocaleString('en-US')} m • arrives with ${Math.round(m.arrival)} rain • needs ${job.need}`, 760, 276, 26, '#CFE3F2');
-  text(ctx, `Gate: ${m.weather === 'dust' ? 'dust' : 'clear'} • ${p.branch === 'dew' ? '+24 capped' : '−' + (state.progress.wax ? 12 : 20)}`, 760, 312, 26, '#CFE3F2');
+  const job = p.major < 0 ? null : JOBS.find((j) => j.to === p.major && (state.task ? j.id === state.task.job : j.from < 0 || j.from === state.progress.dockAt)) ?? JOBS[p.major];
+  if (job) {
+    // previewJob is a dispatch forecast (a full tank at the start of the road), not what is left of a trip under way
+    const m = previewJob(state, job.id, state.task?.rig ?? state.skiff.rig, p.branch);
+    text(ctx, `Dispatch estimate • ${Math.round(m.length).toLocaleString('en-US')} m • needs ${job.need}`, 760, 270, 26, '#CFE3F2');
+    text(ctx, `Full tank at the start arrives with ${Math.round(m.arrival)} rain`, 760, 304, 24, '#CFE3F2');
+    text(ctx, `Gate at dispatch: ${m.weather === 'dust' ? 'dust' : 'clear'} • ${p.branch === 'dew' ? '+24 capped' : '−' + (state.progress.wax ? 12 : 20)}`, 760, 338, 24, '#CFE3F2');
+  } else {
+    text(ctx, 'Home: the gold ribbon follows the road back', 760, 276, 24, '#CFE3F2');
+  }
+  const lock = branchLock(state);
+  if (lock) text(ctx, lock, 760, 458, 24, '#FFB3A0');
   text(ctx, L.restored, 760, 500, 44, CHALK);
   for (const b of atlasBoxes(state).slice(0, 3)) {
     const on = b.id === 'branch-' + p.branch;
+    ctx.globalAlpha = b.disabled ? 0.45 : 1;
     ctx.fillStyle = on ? GOLD : '#2E4D78'; ctx.fillRect(b.x, b.y, b.w, b.h);
     ctx.strokeStyle = CHALK; ctx.lineWidth = state.focusId === b.id ? 6 : 2; ctx.strokeRect(b.x, b.y, b.w, b.h);
     text(ctx, b.label, b.x + b.w / 2, b.y + b.h / 2, 30, on ? INK : CHALK, 'center');
+    ctx.globalAlpha = 1;
   }
   text(ctx, 'M closes • Tab switches branch', 760, 640, 24, '#CFE3F2');
   text(ctx, '← → pick a flower • Enter pins it', 760, 672, 24, '#CFE3F2');
@@ -148,7 +175,8 @@ export function drawAtlas(ctx, state) {
 export function drawMinimap(ctx, state) {
   const c = state.courier, world = state.world, p = state.pin;
   const pts = [{ x: c.x, y: c.y }, { x: 0, y: 0 }];
-  if (p) pts.push(world.majors[p.major]);
+  const goal = p ? (p.major < 0 ? world.spindle : world.majors[p.major]) : null;
+  if (goal) pts.push(goal);
   const bx = (Math.min(...pts.map((q) => q.x)) + Math.max(...pts.map((q) => q.x))) / 2;
   const by = (Math.min(...pts.map((q) => q.y)) + Math.max(...pts.map((q) => q.y))) / 2;
   const rad = Math.max(300, ...pts.map((q) => Math.hypot(q.x - bx, q.y - by)));
@@ -172,7 +200,7 @@ export function drawMinimap(ctx, state) {
   const sp = map(0, 0); spoolIcon(ctx, sp.x, sp.y, 8);
   text(ctx, 'Spindle', sp.x - 12, sp.y + 2, 18, INK, 'right');
   world.majors.forEach((m) => { const q = map(m.x, m.y); majorIcon(ctx, q.x, q.y, p && p.major === m.k ? 14 : 9, m.k, state.progress.bloomed[m.k]); });
-  if (p) { const g = map(world.majors[p.major].x, world.majors[p.major].y); ctx.strokeStyle = GOLD; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(g.x, g.y, 19, 0, 7); ctx.stroke(); }
+  if (goal) { const g = map(goal.x, goal.y); ctx.strokeStyle = GOLD; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(g.x, g.y, 19, 0, 7); ctx.stroke(); }
   const pp = map(c.x, c.y); arrow(ctx, pp.x, pp.y, c.heading, 11);
   ctx.restore();
   ctx.beginPath(); ctx.arc(MINI.x, MINI.y, MINI.r, 0, 7); ctx.strokeStyle = INK; ctx.lineWidth = 7; ctx.stroke();

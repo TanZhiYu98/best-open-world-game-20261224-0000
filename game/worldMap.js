@@ -9,6 +9,9 @@ export const R_DISK = 1680;
 export const EDGE_LEN = 1440;
 export const ROAD_SNAP = 24;
 export const GATE_ALONG = 720;
+// The Dew arch leaves the Salt cut at along 240. The branch choice (fork labels, atlas branch buttons, repinning) closes
+// 40 m before that mouth, so a skiff that is already on its way never gets a ribbon that cuts across the dunes.
+export const FORK_CLOSE_ALONG = 200;
 export const MAJOR_NAMES = ['Bell', 'Fan', 'Crown', 'Horn', 'Cup', 'Coil'];
 export const DEW_FRAME = [[0, 0], [240, 0], [480, 180], [960, 180], [1200, 0], [1440, 0]];
 export const SALT_FRAME = [[0, 0], [1440, 0]];

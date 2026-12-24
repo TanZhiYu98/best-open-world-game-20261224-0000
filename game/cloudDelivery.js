@@ -2,7 +2,8 @@
 // The cloud trails the skiff and leaks 1 rain per 40 m (double on dunes). One gate per trip.
 // At the flower: hook at the socket, hold 120 ticks, commit once.
 
-import { edgeFrame, nearestRoad, GATE_ALONG } from './worldMap.js';
+import { edgeFrame, nearestRoad, GATE_ALONG, bearingOf, wrapDeg } from './worldMap.js';
+import { cameraView, projectGround } from './desertCamera.js';
 import { JOBS, gateEffect, completeJob, WIND_BASE } from './taskBoard.js';
 import { phaseAt, clockSeconds } from './weatherCycle.js';
 
@@ -13,6 +14,25 @@ export const PUMP_RANGE = 10;
 export function socketOf(world, job) {
   const f = world.majors[job.to], e = world.edges[job.id];
   return { x: f.x - e.ux * 30, y: f.y - e.uy * 30 };
+}
+
+// The socket sits 30 m short of the flower and hooks within 8 m, so it gets its own world marker: a gold ring on the
+// ground plus a directional distance prompt. Pure function of state (the drawing and render_game_to_text both read it).
+export function socketGuide(state) {
+  const t = state.task;
+  if (!t || !t.gate.latched || t.hook.on || t.outcome || state.screen !== 'play') return null;
+  const c = state.courier, job = JOBS[t.job], f = state.world.majors[job.to], sock = socketOf(state.world, job);
+  const dist = Math.hypot(sock.x - c.x, sock.y - c.y);
+  const cam = cameraView(state);
+  const rel = wrapDeg(bearingOf(sock.x - c.x, sock.y - c.y) - cam.heading);
+  const arrow = Math.abs(rel) <= 33 ? '▲' : rel < 0 ? '◀' : '▶';
+  const g = projectGround(cam, sock.x, sock.y);
+  const inRange = dist <= SOCKET_RANGE;
+  let text;
+  if (c.aboard) text = Math.hypot(state.skiff.x - f.x, state.skiff.y - f.y) > 30 ? 'Park within 30 m of the flower with Q' : 'Park with Q, then walk to the gold ring';
+  else if (Math.hypot(state.skiff.x - f.x, state.skiff.y - f.y) > 30) text = 'Skiff too far: park within 30 m of the flower';
+  else text = inRange ? 'In the ring: press E, then hold E' : `Gold ring ${Math.round(dist)} m ${arrow}`;
+  return { x: sock.x, y: sock.y, dist: Math.round(dist * 10) / 10, arrow, text, inRange, ring: !!g, sx: g ? Math.round(g.sx) : null, sy: g ? Math.round(g.sy) : null, aboard: c.aboard };
 }
 
 const toast = (state, text, ticks = 150) => { state.toast = { text, ticks }; };
@@ -38,6 +58,9 @@ export function towCloud(state, moved, surface) {
     const weather = phaseAt(clockSeconds(state)).phase;
     const g = gateEffect(cl.rain, cl.cap, lane, weather, state.progress.wax);
     Object.assign(t.gate, { latched: true, lane, weather, rain: cl.rain, delta: g.delta, clipped: g.clipped, tick: state.tick });
+    // the physical crossing is the truth: the task and the pin follow the lane, whatever was pinned before
+    t.branch = lane;
+    if (state.pin && state.pin.major === JOBS[t.job].to) state.pin = { major: state.pin.major, branch: lane };
     cl.rain = g.after;
     pulse(state, g.delta);
     toast(state, `${lane === 'dew' ? 'Dew lane' : 'Salt gate'} ${g.delta >= 0 ? '+' : '−'}${Math.abs(Math.round(g.delta * 10) / 10)} rain${weather === 'dust' ? ' in dust' : ''}`);

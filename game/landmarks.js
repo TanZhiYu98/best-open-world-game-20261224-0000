@@ -4,6 +4,7 @@
 import { projectGround, cameraView, pxPerM, fogAt, FOCAL, INK, CHALK, DANGER, SAND, CLOUD } from './desertCamera.js';
 import { SECTORS, MAJOR_NAMES } from './worldMap.js';
 import { circleSprings } from './npcTraffic.js';
+import { JOBS } from './taskBoard.js';
 import { phaseAt, clockSeconds } from './weatherCycle.js';
 
 const FONT = '"Trebuchet MS", "Segoe UI", Verdana, sans-serif';
@@ -159,8 +160,8 @@ export function drawStops(ctx, state, cam, items) {
   const activeEdge = state.task ? state.task.job : -2;
   for (const s of state.world.stops) {
     const g = projectGround(cam, s.x, s.y);
-    // minors off the active road drop out past 260 m so the horizon crowns stay clear
-    if (g && g.d < (s.edge === activeEdge ? 1500 : 260)) items.push({ d: g.d, run: () => drawStop(ctx, s, g.sx, g.sy, g.d, state) });
+    // minors off the active road drop out past 260 m (130 m in the idle vista) so the horizon crowns stay clear
+    if (g && g.d < (s.edge === activeEdge ? 1500 : cam.mode === 'vista' ? 130 : 260)) items.push({ d: g.d, run: () => drawStop(ctx, s, g.sx, g.sy, g.d, state) });
   }
   for (const t of state.world.trunks) {
     const g = projectGround(cam, t.x, t.y);
@@ -208,7 +209,8 @@ function drawHero(ctx, state, r) {
 }
 
 // Majors never cull by distance; height never drops below 94 px and is capped at 520 px up close.
-export function drawWorld(ctx, state, extras = []) {
+// flagFilter, when given, is the set of crown-flag ids the HUD layout left visible (flags under the compass or plates drop out).
+export function drawWorld(ctx, state, extras = [], flagFilter = null) {
   const cam = cameraView(state), items = [...extras];
   const reward = state.screen === 'reward' ? state.reward : null;
   if (reward) drawHero(ctx, state, reward);
@@ -220,7 +222,7 @@ export function drawWorld(ctx, state, extras = []) {
     if (!g || (reward && reward.flowerIndex === k)) return;
     const H = flowerPx(cam, g);
     const bloomed = state.progress.bloomed[k];
-    const open = bloomed ? 1 : state.task?.hook?.on && state.pin.major === k ? 0.1 + 0.8 * pool : 0;
+    const open = bloomed ? 1 : state.task?.hook?.on && JOBS[state.task.job].to === k ? 0.1 + 0.8 * pool : 0;
     const near = g.d < 70;
     items.push({ d: g.d, run: () => {
       if (bloomed) { ctx.beginPath(); ctx.ellipse(g.sx, g.sy, H * 0.55, H * 0.1, 0, 0, 7); ink(ctx, '#7FD6EA', 2); }
@@ -235,5 +237,5 @@ export function drawWorld(ctx, state, extras = []) {
   }
   items.sort((a, b) => b.d - a.d);
   for (const it of items) it.run();
-  for (const f of flags) if (f.d > 120 && f.x > 20 && f.x < 1260) drawFlag(ctx, MAJOR_NAMES[f.k], f.x, Math.max(f.y, 26));
+  for (const f of flags) if (f.d > 120 && f.x > 20 && f.x < 1260 && (!flagFilter || flagFilter.has('crown-' + MAJOR_NAMES[f.k]))) drawFlag(ctx, MAJOR_NAMES[f.k], f.x, Math.max(f.y, 26));
 }

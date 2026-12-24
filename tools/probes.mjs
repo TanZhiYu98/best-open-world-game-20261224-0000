@@ -5,11 +5,12 @@
 import realTest from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { createState, createInput, keyEvent, pointerEvent, stepWorld, renderGameToText, hashState } from '../game/main.js';
+import { createState, createInput, keyEvent, pointerEvent, stepWorld, renderGameToText, hashState, drawFrame, pinRoute, crownFlags } from '../game/main.js';
 import { buildDesert, sampleRoad, nearestRoad, MAJOR_NAMES, wrapDeg, edgeFrame } from '../game/worldMap.js';
-import { JOBS, tripModel, dockOf, PRICES } from '../game/taskBoard.js';
+import { JOBS, tripModel, dockOf, PRICES, completeJob } from '../game/taskBoard.js';
 import { worldToAtlas, ATLAS } from '../game/mapHud.js';
 import { projectGround } from '../game/desertCamera.js';
+import { socketOf } from '../game/cloudDelivery.js';
 import { saveDock, resumeDock, freshProgress, sanitize } from '../game/saveProgress.js';
 import { RIGS } from '../game/vehicleDrive.js';
 
@@ -523,6 +524,211 @@ test('corrupt or foreign saves are coerced to a playable shape', () => {
   const good = freshProgress(); good.pearls = 7; good.done[3] = true; good.doneBranch[3] = 'dew'; good.dockAt = 2;
   assert.deepEqual(sanitize(JSON.parse(JSON.stringify(good))), good, 'a good save round-trips unchanged');
   say('corrupt saves: 7 junk fields coerced, good save round-trips');
+});
+
+// ---------- correction pass: one regression test per review finding ----------
+// A recording canvas context: setters are remembered, every other property is a function that logs its call and returns the proxy.
+function recCtx() {
+  const calls = [], store = {};
+  const proxy = new Proxy(function () {}, {
+    get(_t, k) {
+      if (k in store) return store[k];
+      if (k === Symbol.toPrimitive) return () => 0;
+      return (...a) => { calls.push([k, ...a]); return proxy; };
+    },
+    set(_t, k, v) { store[k] = v; if (k === 'strokeStyle' || k === 'fillStyle') calls.push([k, v]); return true; },
+    apply() { return proxy; },
+  });
+  return { ctx: proxy, calls, texts: () => calls.filter((c) => c[0] === 'fillText').map((c) => c[1]) };
+}
+const hitsBox = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const GOLD_HEX = '#FFE34A';
+
+// a fresh run docked at the Spindle with job 0 accepted (Dart, salt unless told otherwise)
+function jobRun({ job = 0, branch = 'salt', rig = 'dart' } = {}) {
+  const run = makeRun(); startNew(run);
+  if (JOBS[job].from >= 0) run.state.progress.bloomed[JOBS[job].from] = true;
+  toDock(run, JOBS[job].from);
+  dispatch(run, { job, rig, branch });
+  return run;
+}
+// put the skiff (and the courier aboard it) on an edge at distance `along`, `left` m off the centre line, bow along the edge
+function placeOnEdge(run, edge, along, left = 0) {
+  const e = run.state.world.edges[edge], s = run.state.skiff, c = run.state.courier;
+  const x = e.ax + e.ux * along + e.nx * left, y = e.ay + e.uy * along + e.ny * left, h = (Math.atan2(e.ux, -e.uy) * 180 / Math.PI + 360) % 360;
+  Object.assign(s, { x, y, v: 0, parked: false, heading: h }); Object.assign(c, { x, y, aboard: true, heading: h, v: 0 });
+  run.state.camera.heading = h; run.state.task.prevAlong = along;
+}
+
+test('F1 back to roam after a failed pour abandons the failed task: watering and a new job work at once (button and Esc)', () => {
+  for (const how of ['button', 'escape']) {
+    const run = jobRun();
+    step(run, 10);
+    run.state.cloud.rain = 0; step(run, 2);
+    assert.equal(run.state.screen, 'fail');
+    if (how === 'button') clickBox(run, 'resume'); else tapKey(run, 'Escape');
+    const s = run.state;
+    assert.equal(s.screen, 'play'); assert.equal(s.task, null, how + ': failed task dropped'); assert.equal(s.cloud, null); assert.equal(s.snapshot, null); assert.equal(s.fail, null);
+    tapKey(run, 'Escape'); assert.equal(run.text().uiBoxes.find((b) => b.id === 'retry')?.disabled, true, 'nothing left to retry'); tapKey(run, 'Escape');
+    // the board opens (no "Finish this job first") and a new job is accepted
+    toDock(run, -1); step(run, 25); tapKey(run, 'KeyE');
+    assert.equal(s.screen, 'board', how + ': E opens the board after roaming');
+    clickBox(run, 'job-1'); clickBox(run, 'accept');
+    assert.ok(s.task && s.task.job === 1 && s.cloud && s.cloud.rain === 100, how + ': a new job is accepted with a fresh cloud');
+  }
+  say('F1: fail -> Back to roam (button and Esc) -> E opens the board -> new job accepted with a full cloud');
+});
+
+test('F2 the socket gets a gold world ring and a directional distance prompt once the skiff is parked', () => {
+  const run = jobRun();
+  const s = run.state, f = s.world.majors[0], e = s.world.edges[0];
+  s.task.gate.latched = true; s.task.gate.lane = 'salt';
+  placeOnEdge(run, 0, 1440 - 18); // 18 m short of the flower (12 m past the socket), aboard
+  step(run, 2);
+  let g = run.text().socketGuide;
+  assert.match(g.text, /Park with Q/, 'aboard: told to park');
+  let seen = null;
+  s.skiff.v = 0; tapKey(run, 'KeyQ');
+  assert.equal(s.courier.aboard, false);
+  s.camera.heading = (Math.atan2(f.x - s.courier.x, -(f.y - s.courier.y)) * 180 / Math.PI + 360) % 360; step(run, 1);
+  const tx = run.text(); g = tx.socketGuide;
+  assert.ok(g && g.dist > 8 && g.dist < 40, `socket is ${g?.dist} m away`);
+  assert.match(g.text, /^Gold ring \d+ m [▲◀▶]$/, g.text);
+  seen = g.text;
+  assert.equal(g.ring, true, 'ring projects into view'); assert.ok(g.sx >= 0 && g.sx <= 1280 && g.sy > 245 && g.sy <= 720);
+  assert.ok(tx.uiBoxes.some((b) => b.id === 'socket-prompt'), 'prompt box listed');
+  const rec = recCtx(); drawFrame(rec.ctx, s);
+  assert.ok(rec.calls.some((c) => c[0] === 'strokeStyle' && c[1] === GOLD_HEX), 'gold ring stroked');
+  assert.ok(rec.texts().some((t) => /^Gold ring \d+ m/.test(t)), 'prompt drawn');
+  // walk into the ring: prompt flips to the press-E instruction, then the hook removes the guide
+  const sock = tx.task.socket; Object.assign(s.courier, { x: sock.x, y: sock.y });
+  step(run, 1); g = run.text().socketGuide; assert.equal(g.inRange, true); assert.match(g.text, /press E/);
+  tapKey(run, 'KeyE'); assert.equal(s.task.hook.on, true); assert.equal(run.text().socketGuide, null, 'guide retires while pouring');
+  void e;
+  say('F2: gold ring projected in view, prompt', JSON.stringify(seen), '; in-ring prompt flips to press E; guide retires on hook');
+});
+
+test('F3 a job log with valid-length completion bits but missing rig metadata renders instead of throwing', () => {
+  const raw = { done: Array(12).fill(true), doneBranch: Array(12).fill('dew'), bloomed: Array(6).fill(true), pearls: 3 }; // doneRig missing entirely
+  const clean = sanitize(raw);
+  const shapes = [clean, { ...clean, doneRig: Array(12).fill(null) }, { ...clean, doneRig: undefined, doneBranch: undefined }, { ...clean, doneRig: Array(12).fill('boat') }];
+  for (const progress of shapes) {
+    const run = makeRun(); startNew(run); run.state.progress = progress; run.state.screen = 'log';
+    const rec = recCtx();
+    assert.doesNotThrow(() => drawFrame(rec.ctx, run.state));
+    assert.ok(rec.texts().some((t) => /rig not recorded/.test(t)), 'fallback label shown');
+  }
+  const ok = freshProgress(); ok.done[0] = true; ok.doneBranch[0] = 'dew'; ok.doneRig[0] = 'tank';
+  const run = makeRun(); startNew(run); run.state.progress = ok; run.state.screen = 'log'; const rec = recCtx(); drawFrame(rec.ctx, run.state);
+  assert.ok(rec.texts().includes('Dew arch • Tank'), 'a good entry keeps its normal label');
+  say('F3: 4 corrupt metadata shapes render with "rig not recorded"; good entries unchanged');
+});
+
+test('F4 repinning after the fork is rejected, and the recorded lane is the one physically crossed', () => {
+  // before the fork a repin is allowed
+  let run = jobRun();
+  placeOnEdge(run, 0, 100); step(run, 2);
+  tapKey(run, 'KeyM'); clickBox(run, 'branch-dew'); tapKey(run, 'KeyM');
+  assert.equal(run.state.task.branch, 'dew', 'repin allowed at 100 m'); assert.equal(run.state.pin.branch, 'dew');
+  // past the fork (650 m on the Salt cut) the other branch is locked in the atlas, by Tab, and by a direct pin
+  run = jobRun();
+  placeOnEdge(run, 0, 650); step(run, 2);
+  tapKey(run, 'KeyM');
+  const boxes = run.text().uiBoxes;
+  assert.equal(boxes.find((b) => b.id === 'branch-dew').disabled, true, 'Dew button disabled at 650 m'); assert.ok(!boxes.find((b) => b.id === 'branch-salt').disabled);
+  clickBox(run, 'branch-salt');
+  const sealed = () => { assert.equal(run.state.task.branch, 'salt'); assert.equal(run.state.pin.branch, 'salt'); };
+  // the disabled button ignores the click; Tab and pinRoute are refused with a toast
+  const b = boxes.find((q) => q.id === 'branch-dew'); pointerEvent(run.input, 'down', b.x + 5, b.y + 5); pointerEvent(run.input, 'up', b.x + 5, b.y + 5); step(run, 2); sealed();
+  tapKey(run, 'Tab'); sealed(); assert.match(run.text().toast, /locked/);
+  pinRoute(run.state, 0, 'dew'); sealed();
+  assert.ok(run.text().route.length < 900, `ribbon stays on the Salt cut (${run.text().route.length} m left)`);
+  const atlas = recCtx(); drawFrame(atlas.ctx, run.state);
+  assert.ok(atlas.texts().some((t) => /Dispatch estimate/.test(t)), 'atlas numbers are labelled as dispatch estimates');
+  assert.ok(atlas.texts().some((t) => /branch is locked/.test(t)));
+  tapKey(run, 'KeyM');
+  // crossing: pin Dew early, then physically cross the Salt gate - the log records Salt, task and pin follow
+  run = jobRun({ branch: 'dew' });
+  assert.equal(run.state.task.branch, 'dew');
+  placeOnEdge(run, 0, 712, 0); run.state.skiff.v = 12;
+  for (let i = 0; i < 90 && !run.state.task.gate.latched; i++) { setHeld(run, new Set(['KeyW'])); step(run, 1); }
+  setHeld(run, new Set());
+  const t = run.state.task;
+  assert.equal(t.gate.latched, true); assert.equal(t.gate.lane, 'salt', 'crossed on the Salt cut');
+  assert.equal(t.branch, 'salt', 'task follows the physical lane'); assert.equal(run.state.pin.branch, 'salt');
+  t.branch = 'dew'; t.hook.tick = run.state.tick; // even if the task still said Dew, the record is the latched lane
+  completeJob(run.state);
+  assert.equal(run.state.progress.doneBranch[0], 'salt'); assert.equal(run.state.reward.branch, 'salt');
+  say('F4: repin allowed at 100 m, locked at 650 m (button disabled, Tab, direct pin); Dew-pinned trip crossing Salt records salt');
+});
+
+test('F5 map selection: click then Enter pins the clicked flower, keyboard focus is drawn, the Spindle is pinnable and routes home', () => {
+  const run = makeRun(); startNew(run);
+  toDock(run, 1); step(run, 5);
+  tapKey(run, 'KeyM'); assert.equal(run.state.screen, 'map');
+  clickBox(run, 'major-1'); assert.equal(run.state.pin.major, 1); assert.equal(run.state.mapSel, 1, 'click syncs the keyboard selection');
+  tapKey(run, 'Enter'); assert.equal(run.state.pin.major, 1, 'Enter keeps the clicked flower (not Bell)');
+  tapKey(run, 'ArrowRight'); assert.equal(run.state.mapSel, 2); assert.equal(run.state.focusId, 'major-2');
+  let rec = recCtx(); drawFrame(rec.ctx, run.state);
+  const dashes = rec.calls.filter((c) => c[0] === 'setLineDash' && c[1].length === 2 && c[1][0] === 9);
+  assert.equal(dashes.length, 1, 'one dashed focus ring (ink + chalk pass) is drawn on the focused flower');
+  // Spindle: arrow left x3 from Crown (2) -> Fan -> Bell -> Spindle, then Enter
+  for (let i = 0; i < 3; i++) tapKey(run, 'ArrowLeft');
+  assert.equal(run.state.mapSel, -1); assert.equal(run.state.focusId, 'major-s');
+  tapKey(run, 'Enter'); assert.equal(run.state.pin.major, -1);
+  const len = run.text().route.length;
+  assert.ok(len > 1300 && len < 1700, `route home from the Fan dock is ${len} m`);
+  rec = recCtx(); assert.doesNotThrow(() => drawFrame(rec.ctx, run.state));
+  assert.ok(rec.texts().includes('Home → Spindle'));
+  tapKey(run, 'ArrowRight'); tapKey(run, 'ArrowRight'); assert.equal(run.state.mapSel, 1);
+  clickBox(run, 'major-s'); assert.equal(run.state.pin.major, -1); assert.equal(run.state.mapSel, -1);
+  tapKey(run, 'KeyM'); rec = recCtx(); assert.doesNotThrow(() => drawFrame(rec.ctx, run.state), 'HUD, compass and minimap draw with the Spindle pinned');
+  say('F5: click Fan + Enter pins Fan; focus ring drawn; Spindle pin routes', len, 'm home from the Fan dock');
+});
+
+test('F6 fork labels retire before they reach the cloud, crown flags yield to the compass, the skiff chip hides while pouring', () => {
+  const run = makeRun(); startNew(run); step(run, 20);
+  tapKey(run, 'KeyE'); clickBox(run, 'accept'); step(run, 20); tapKey(run, 'KeyQ');
+  const mem = newMem(), solidIds = ['mission', 'status', 'rain', 'minimap', 'compass', 'rider', 'cloud', 'skiff-chip', 'socket-prompt'];
+  let sampled = 0, withLabels = 0, coverChecked = false, lastLabelAlong = -1;
+  const check = (tx) => {
+    const solid = tx.uiBoxes.filter((b) => solidIds.includes(b.id));
+    const movers = tx.uiBoxes.filter((b) => b.id.startsWith('fork-') || b.id.startsWith('crown-'));
+    for (const m of movers) {
+      assert.ok(m.x >= 0 && m.x + m.w <= 1280 && m.y >= 0, `${m.id} inside the frame at tick ${tx.tick}`);
+      for (const s of solid) assert.ok(!hitsBox(m, s), `${m.id} overlaps ${s.id} at tick ${tx.tick}`);
+      for (const o of movers) if (o !== m) assert.ok(!hitsBox(m, o), `${m.id} overlaps ${o.id} at tick ${tx.tick}`);
+    }
+    return movers;
+  };
+  for (let i = 0; i < 2400; i += 3) {
+    const tx = run.text();
+    if (tx.tick % 30 < 3) { sampled++; const movers = check(tx); if (movers.some((m) => m.id.startsWith('fork-'))) { withLabels++; lastLabelAlong = Math.round(tx.pose.metresNorth); } }
+    if (!coverChecked && tx.pose.metresNorth >= 120) {
+      coverChecked = true;
+      const ids = tx.uiBoxes.filter((b) => b.id.startsWith('fork-')).map((b) => b.id).sort();
+      assert.deepEqual(ids, ['fork-dew', 'fork-salt'], 'cover tick keeps both fork labels'); check(tx);
+    }
+    if (tx.task?.gate.latched) break;
+    const { hold, tap } = pilotKeys(tx, mem, {}); setHeld(run, hold); for (const k of tap) tapKey(run, k); step(run, 3);
+  }
+  assert.ok(coverChecked && sampled > 20 && withLabels >= 2, `sampled ${sampled} frames, ${withLabels} with labels`);
+  const tx = run.text(); assert.ok(!tx.uiBoxes.some((b) => b.id.startsWith('fork-')), 'no fork label past the fork');
+  // crown flag under the compass: raw flag overlaps it, the HUD list drops it
+  const s = run.state;
+  Object.assign(s.courier, { x: 0, y: -1150, aboard: true, heading: 0 }); Object.assign(s.skiff, { x: 0, y: -1150 }); s.camera.heading = 0; s.camera.mode = 'follow';
+  const raw = crownFlags(s).filter((f) => hitsBox(f, { x: 596, y: 14, w: 420, h: 50 }));
+  assert.ok(raw.length >= 1, 'a raw crown flag would land on the compass here');
+  assert.ok(!run.text().uiBoxes.some((b) => raw.some((r) => r.id === b.id)), 'HUD layout drops it');
+  const rec = recCtx(); drawFrame(rec.ctx, s); assert.ok(!rec.texts().includes('Bell'), 'and the drawing skips it too');
+  // skiff chip: on foot it is listed, pouring it is gone
+  const run2 = jobRun(); const s2 = run2.state;
+  step(run2, 2); assert.ok(run2.text().uiBoxes.some((b) => b.id === 'skiff-chip'), 'chip on foot');
+  s2.task.gate.latched = true; s2.task.hook.on = true; s2.task.hook.tick = s2.tick;
+  const sock2 = socketOf(s2.world, JOBS[0]); Object.assign(s2.courier, { x: sock2.x, y: sock2.y, aboard: false }); Object.assign(s2.skiff, { x: sock2.x, y: sock2.y + 6 }); step(run2, 1);
+  assert.equal(s2.task.hook.on, true);
+  assert.ok(!run2.text().uiBoxes.some((b) => b.id === 'skiff-chip'), 'no chip while pouring');
+  say(`F6: ${sampled} sampled frames, labels on ${withLabels}, last label at ${lastLabelAlong} m; zero overlaps with HUD/cloud/rider; flag-vs-compass and chip-while-pouring cases`);
 });
 
 void url; void PRICES;

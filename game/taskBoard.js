@@ -90,6 +90,16 @@ export function retryJob(state) {
   return null;
 }
 
+// "Back to roam" after a failed pour: the spent cloud and the failed task are dropped so the courier can water, dispatch
+// and accept a new job at once. Progress, wax and bellows are untouched; Retry is only offered while the snapshot lives.
+export function abandonJob(state) {
+  state.task = null; state.cloud = null; state.snapshot = null; state.fail = null;
+  state.skiff.windCap = state.progress.bellows ? WIND_BELLOWS : WIND_BASE;
+  state.skiff.wind = Math.min(state.skiff.wind, state.skiff.windCap);
+  state.screen = 'play'; state.focusId = 'roam';
+  state.toast = { text: 'Back to roam — walk to a board to start a new job', ticks: 150 };
+}
+
 export function buyUpgrade(state, which) {
   const p = state.progress, price = PRICES[which];
   if (!price || p[which]) return 'Already owned';
@@ -108,11 +118,13 @@ export function completeJob(state) {
   const parts = first ? [['Delivered', 2], ...(rain >= 70 ? [['Rain ≥ 70', 1]] : []), ...(hookSeconds <= 85 ? [['Hooked in 85 s', 1]] : [])] : [];
   const pearls = parts.reduce((n, q) => n + q[1], 0);
   const bloomedNow = !p.bloomed[job.to];
-  p.done[t.job] = true; p.doneBranch[t.job] = t.branch; p.doneRig[t.job] = t.rig;
+  // the log records the lane the skiff physically crossed the gate on, not the branch that was pinned
+  const lane = t.gate.lane ?? t.branch;
+  p.done[t.job] = true; p.doneBranch[t.job] = lane; p.doneRig[t.job] = t.rig;
   p.bloomed[job.to] = true; p.pearls += pearls; p.dockAt = job.to;
   const reward = {
     job: t.job, flower: MAJOR_NAMES[job.to], flowerIndex: job.to, first, pearls, parts, rain: Math.round(rain), hookSeconds,
-    bloomed: bloomedNow, restored: p.done.filter(Boolean).length, rig: t.rig, branch: t.branch,
+    bloomed: bloomedNow, restored: p.done.filter(Boolean).length, rig: t.rig, branch: lane,
     next: nextLabel(state, job), ticks: 0, gate: { ...t.gate },
   };
   state.reward = reward;

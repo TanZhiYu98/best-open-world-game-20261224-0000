@@ -3,13 +3,13 @@
 
 import { INK, CHALK, SAND, CLOUD, GOLD, DANGER, cameraView } from './desertCamera.js';
 import { MAJOR_NAMES, bearingOf, wrapDeg, SECTORS } from './worldMap.js';
-import { JOBS, PRICES, acceptRoute, buyUpgrade, retryJob, isAvailable, previewJob, dockOf } from './taskBoard.js';
+import { JOBS, PRICES, acceptRoute, buyUpgrade, retryJob, abandonJob, isAvailable, previewJob, dockOf } from './taskBoard.js';
 import { RIGS } from './vehicleDrive.js';
 import { phaseAt, clockSeconds, waitFor } from './weatherCycle.js';
 import { forkLabels, pinRoute, routeFor } from './routeRibbon.js';
-import { atlasBoxes, minimapBox } from './mapHud.js';
+import { atlasBoxes, minimapBox, pinFromBoxId } from './mapHud.js';
 import { saveDock, freshProgress } from './saveProgress.js';
-import { HOLD_TICKS } from './cloudDelivery.js';
+import { HOLD_TICKS, socketGuide } from './cloudDelivery.js';
 import { crownFlags } from './landmarks.js';
 
 const FONT = '"Trebuchet MS", "Segoe UI", Verdana, sans-serif';
@@ -28,6 +28,9 @@ export const nearDispatcher = (state) => {
   return null;
 };
 
+const skiffChipShown = (state) => !state.courier.aboard && !state.task?.hook.on;
+const overlaps = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
 export function hudBoxes(state) {
   const boxes = [];
   if (state.screen === 'reward') return [minimapBox()];
@@ -36,13 +39,22 @@ export function hudBoxes(state) {
   boxes.push(hooked ? { id: 'work', x: 16, y: 14, w: 470, h: 150 } : { id: 'mission', x: 16, y: 14, w: 560, h: 100 });
   if (!hooked) boxes.push({ id: 'status', x: 1036, y: 14, w: 228, h: 100 });
   boxes.push({ id: 'rain', x: 16, y: 618, w: 380, h: 88 }, minimapBox(), { id: 'compass', x: 596, y: 14, w: 420, h: 50 });
+  if (skiffChipShown(state)) boxes.push({ id: 'skiff-chip', x: 736, y: 66, w: 140, h: 28 });
   if (state.task && state.courier.aboard && state.screen === 'play') {
     boxes.push({ id: 'rider', x: 560, y: 420, w: 160, h: 190 }, { id: 'cloud', x: 250, y: 365, w: 220, h: 210 });
   }
+  const guide = socketGuide(state);
+  if (guide) boxes.push({ id: 'socket-prompt', ...SOCKET_PROMPT_BOX });
+  const solid = [...boxes];
   for (const f of forkLabels(state)) boxes.push({ id: f.id, x: f.x, y: f.y, w: f.w, h: f.h });
-  for (const f of crownFlags(state)) boxes.push(f);
+  // a crown flag that would sit on the compass, the HUD plates, the rider or the cloud is dropped (the compass already names it)
+  for (const f of crownFlags(state)) if (!solid.some((b) => overlaps(b, f))) boxes.push(f);
   return boxes;
 }
+
+// below the toast line (y 172-212), so a toast and the socket prompt can show together
+export const SOCKET_PROMPT_BOX = { x: 340, y: 218, w: 600, h: 40 };
+export const visibleCrownFlags = (state) => hudBoxes(state).filter((b) => b.id.startsWith('crown-'));
 
 export function uiLayout(state) {
   const s = state.screen;
@@ -88,7 +100,7 @@ export function activateUi(state, id) {
   if (id === 'new' || id === 'continue') return { start: id };
   if (id === 'help') { state.prevScreen = state.screen; state.screen = 'help'; return {}; }
   if (id === 'back') { state.screen = state.prevScreen ?? 'play'; return {}; }
-  if (id === 'resume') { state.screen = 'play'; return {}; }
+  if (id === 'resume') { if (state.screen === 'fail') abandonJob(state); else state.screen = 'play'; return {}; }
   if (id === 'retry') { const e = retryJob(state); if (e) say(state, e); return {}; }
   if (id === 'roam') { state.screen = 'play'; return {}; }
   if (id === 'reset') {
@@ -111,8 +123,19 @@ export function activateUi(state, id) {
   }
   if (id === 'atlas-close') { state.screen = 'play'; return {}; }
   if (id.startsWith('branch-')) { pinRoute(state, state.pin.major, id.slice(7)); return {}; }
-  if (id.startsWith('major-')) { pinRoute(state, +id.slice(6), state.pin?.branch ?? 'salt'); return {}; }
+  if (id.startsWith('major-')) {
+    const k = pinFromBoxId(id);
+    if (k !== null) { state.mapSel = k; pinRoute(state, k, state.pin?.branch ?? 'salt'); }
+    return {};
+  }
   return {};
+}
+
+// A completed job's log line, tolerant of progress that was edited or written by another build: unknown parts say so.
+export function logLabel(p, id) {
+  const road = p.doneBranch?.[id] === 'dew' ? 'Dew arch' : p.doneBranch?.[id] === 'salt' ? 'Salt cut' : 'Road not recorded';
+  const rig = RIGS[p.doneRig?.[id]]?.name ?? 'rig not recorded';
+  return `${road} • ${rig}`;
 }
 
 function pennant(ctx, x, y, w, h, color = INK) {
@@ -132,6 +155,7 @@ function compass(ctx, state) {
   }
   ctx.restore();
   const marks = state.world.majors.map((m) => ({ name: m.name, b: bearingOf(m.x - state.courier.x, m.y - state.courier.y), goal: state.pin?.major === m.k }));
+  if (state.pin?.major < 0) marks.push({ name: 'Spindle', b: bearingOf(-state.courier.x, -state.courier.y), goal: true });
   for (const m of marks) {
     const rel = wrapDeg(m.b - cam.heading), x = cx + rel * per;
     if (Math.abs(rel) <= 33) {
@@ -142,7 +166,7 @@ function compass(ctx, state) {
       if (m.goal) txt(ctx, m.name, ax - side * 14, 39, 20, GOLD, side < 0 ? 'left' : 'right');
     }
   }
-  if (!state.courier.aboard) { // the parked skiff keeps a bearing chip under the ribbon
+  if (skiffChipShown(state)) { // the parked skiff keeps a bearing chip under the ribbon (not while pouring: it would crowd the cloud)
     const sk = state.skiff, c = state.courier, rel = wrapDeg(bearingOf(sk.x - c.x, sk.y - c.y) - cam.heading);
     const label = `Skiff ${Math.round(Math.hypot(sk.x - c.x, sk.y - c.y))} m ${Math.abs(rel) <= 33 ? '▲' : rel < 0 ? '◀' : '▶'}`;
     ctx.fillStyle = SAND; ctx.fillRect(x0 + w / 2 - 70, 66, 140, 28);
@@ -184,10 +208,14 @@ export function drawMission(ctx, state) {
   txt(ctx, `${p.pearls} pearls`, 34, 692, 20, GOLD);
   compass(ctx, state);
   const at = nearDispatcher(state);
-  const hint = state.toast.ticks > 0 ? state.toast.text
-    : t && t.gate.latched && !state.courier.aboard && !hooked ? 'Walk to the socket, press E, then hold E'
-      : !t && at !== null ? 'Press E to open the dispatch board' : '';
+  const hint = state.toast.ticks > 0 ? state.toast.text : !t && at !== null ? 'Press E to open the dispatch board' : '';
   if (hint) { ctx.font = `700 26px ${FONT}`; const w = ctx.measureText(hint).width + 36; ctx.fillStyle = 'rgba(22,41,68,0.88)'; ctx.fillRect(640 - w / 2, 172, w, 40); txt(ctx, hint, 640, 193, 26, CHALK, 'center'); }
+  const guide = socketGuide(state);
+  if (guide) {
+    const b = SOCKET_PROMPT_BOX;
+    ctx.fillStyle = INK; ctx.fillRect(b.x, b.y, b.w, b.h); ctx.strokeStyle = GOLD; ctx.lineWidth = 3; ctx.strokeRect(b.x + 1.5, b.y + 1.5, b.w - 3, b.h - 3);
+    txt(ctx, guide.text, b.x + b.w / 2, b.y + b.h / 2 + 1, 26, guide.inRange ? GOLD : CHALK, 'center');
+  }
   if (state.cloud?.pulse > 0) txt(ctx, `${state.cloud.delta >= 0 ? '+' : '−'}${Math.abs(Math.round(state.cloud.delta))}`, 360, 340, 44, state.cloud.delta >= 0 ? '#BFE8FF' : '#FF9AA2', 'center');
 }
 
@@ -238,7 +266,7 @@ export function drawMenus(ctx, state) {
     JOBS.forEach((j, i) => {
       const col = i < 6 ? 80 : 680, row = i % 6;
       txt(ctx, `${p.done[j.id] ? '✔' : '○'} ${j.name}`, col, 150 + row * 64, 28);
-      txt(ctx, p.done[j.id] ? `${p.doneBranch[j.id] === 'dew' ? 'Dew arch' : 'Salt cut'} • ${RIGS[p.doneRig[j.id]].name}` : `needs ${j.need} rain${isAvailable(p, j) ? '' : ' • water ' + MAJOR_NAMES[j.from] + ' first'}`, col + 30, 150 + row * 64 + 28, 22, '#CFE3F2');
+      txt(ctx, p.done[j.id] ? logLabel(p, j.id) : `needs ${j.need} rain${isAvailable(p, j) ? '' : ' • water ' + MAJOR_NAMES[j.from] + ' first'}`, col + 30, 150 + row * 64 + 28, 22, '#CFE3F2');
     });
     txt(ctx, `${p.done.filter(Boolean).length}/12 restored • ${p.pearls} pearls • wax ${p.wax ? 'yes' : 'no'} • bellows ${p.bellows ? 'yes' : 'no'}`, 80, 600, 28, GOLD);
     boxes.forEach((x) => button(ctx, x, state));

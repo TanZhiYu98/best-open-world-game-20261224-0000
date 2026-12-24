@@ -13,7 +13,7 @@ Play it: serve `game/` (`node serve.ts --port 8080`) and open `index.html`. No b
 1. Walk to the dispatch board by the Spindle and press **E**. Pick a flower, a rig (Dart or Tank), a road (Salt cut or Dew arch) and, if you like, the weather you want at the halfway gate. Press **Accept route**.
 2. Press **Q** beside the skiff to board, then drive. The gold ribbon on the road is your route; the minimap and compass show where it goes.
 3. The cloud leaks 1 rain per 40 m (double on dunes). The halfway gate decides the rest: the Dew arch adds up to 24 rain (capped at the rig's tank), while any other crossing charges 20 (12 with wax). In the dust phase every crossing also pays 12, taken before the Dew arch bonus.
-4. Park within 30 m of the flower with **Q**, walk to the socket, press **E**, then hold **E** for two seconds. At least 40 rain (50 on rim jobs) opens the bloom.
+4. Park within 30 m of the flower with **Q**, walk to the gold socket ring on the ground (the prompt gives its distance and direction), press **E**, then hold **E** for two seconds. At least 40 rain (50 on rim jobs) opens the bloom.
 5. Each new job pays 2 to 4 pearls: 2 for the bloom, 1 for 70 or more rain left, 1 for hooking within 85 s of accepting. Pearls buy wax (4) and bellows (5).
 
 ## Controls
@@ -25,7 +25,7 @@ Play it: serve `game/` (`node serve.ts --port 8080`) and open `index.html`. No b
 | Shift | Spend wind for a short speed boost (4 s of wind in the tank; windsocks and vanes refill 1 s) |
 | Q | Board or park the skiff (within 15 m) |
 | E | Open the dispatch board, pump a well on foot (within 10 m), start and hold the pour |
-| M | Rain atlas: click a flower, then Dew arch or Salt cut to pin a route (Tab swaps branch) |
+| M | Rain atlas: click a flower or the Spindle, then Dew arch or Salt cut to pin a route (arrows move a dashed focus ring, Enter pins, Tab swaps branch). The branch of the job in progress locks 40 m before the fork mouth |
 | J | Job log |
 | Esc | Pause |
 | F | Fullscreen |
@@ -44,8 +44,8 @@ These counts are the ones the code builds and the tests assert; nothing is quote
 
 ## Tools and tests
 
-- `node tools/probes.mjs` runs 13 tests: world geometry, trip arithmetic, determinism, save and resume, the 96-case matrix, the all-12 campaign (with ±6 tick input jitter), economy, fork continuations, the dusty rim rescue, wind, disk-crossing time, first-task pacing and exit discovery.
-- `node tools/browser.mjs chain` drives real Chrome input events through the whole loop at 1280×720 and 1024×768.
+- `node tools/probes.mjs` runs 20 tests. The first 14: world geometry, trip arithmetic, determinism, save and resume, the 96-case matrix, the all-12 campaign (with ±6 tick input jitter), economy, fork continuations, the dusty rim rescue, wind, disk-crossing time, first-task pacing, exit discovery and corrupt-save coercion. The last 6 are regressions for review findings: F1 back to roam after a failed pour, F2 the socket ring and prompt, F3 the job log with missing rig metadata, F4 branch lock after the fork and the recorded gate lane, F5 atlas click/Enter/focus ring/Spindle pin, F6 fork-label, crown-flag and skiff-chip overlap at sampled ticks.
+- `node tools/browser.mjs chain` drives real Chrome input events through the loop at 1280×720 and 1024×768 (26 checks: menu, board, mouse accept, walking, boarding, driving, parking, blur, atlas branch and flower pins, log, pause, no console errors, no external requests, HUD layout and minimap click at 1024×768). It does not exercise: the hold-release-resume pour, the help screen, Retry, fail then Back to roam, the socket ring in the real canvas (the probes draw it into a recording context), win and reset, page reload, fullscreen, a real dust-phase inspection, or a real window blur.
 - `node tools/browser.mjs shots` replays the tapes in `shots.json` and captures `screenshots/`.
 - `node main.ts` copies `game/` and `screenshots/` to `$MAKEFUN_OUTPUT_DIR` (default `/output`) and writes `dossier.json`.
 - Hooks for automation: `window.render_game_to_text()` and `window.advanceTime(ms)`.
@@ -54,4 +54,6 @@ These counts are the ones the code builds and the tests assert; nothing is quote
 
 - The cover and bloom screenshots are captured through the same input path as play; frame 3 is captured in the dust phase because a Dew arch Dart trip outlasts the 75 s clear window.
 - The pilot that drives the tests steers to a point 70 m down the road rather than to the next road vertex, and brakes 32 m from the flower rather than 10 m, because the park radius is 30 m.
+- The atlas numbers are dispatch estimates (a full tank at the start of the road), not a forecast of what is left of a trip under way; the gate lane in the job log is the one the skiff physically crossed.
+- "Back to roam" after a failed pour abandons that cloud for good; only Retry keeps the job (on the fail screen, or Esc → Retry job while a job is live).
 - No sound.

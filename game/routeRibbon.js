@@ -2,17 +2,34 @@
 // The gold ribbon runs from the courier to the nearest road, then the shortest chain over the seven nodes,
 // following the pinned branch. Chevrons march forward from the nearest forward point.
 
-import { nearestRoad, branchPolyline, sampleRoad, EDGE_LEN } from './worldMap.js';
+import { nearestRoad, branchPolyline, sampleRoad, edgeFrame, EDGE_LEN, FORK_CLOSE_ALONG } from './worldMap.js';
 import { projectGround, cameraView, GOLD, INK, CHALK, pxPerM } from './desertCamera.js';
 import { JOBS } from './taskBoard.js';
+import { socketGuide, SOCKET_RANGE } from './cloudDelivery.js';
 
 // node 0 is the Spindle, node k+1 is flower k; edge i<6 is the spoke Spindle->flower i, edge 6+k joins flower k to k+1
 const edgeEnds = (i) => (i < 6 ? [0, i + 1] : [i - 5, ((i - 5) % 6) + 1]);
 
+// Once the skiff is within 40 m of the fork mouth (or past the gate) the active job's branch can no longer change:
+// pinning the other branch would draw a ribbon straight across the dunes, past the gate. Returns the lock reason or null.
+export function branchLock(state, major = state.pin?.major) {
+  const t = state.task;
+  if (!t || JOBS[t.job].to !== major) return null;
+  if (t.gate.latched) return 'Gate crossed: the lane is recorded';
+  if (forkOpenAlong(state) >= FORK_CLOSE_ALONG) return 'Past the fork: the branch is locked';
+  return null;
+}
+
 export function pinRoute(state, major, branch) {
+  const lock = branchLock(state, major);
+  if (lock) {
+    const wanted = branch;
+    branch = state.task.branch;
+    if (wanted !== branch) state.toast = { text: lock, ticks: 150 };
+  }
   state.pin = { major, branch };
   const t = state.task;
-  if (t && JOBS[t.job].to === major && !t.gate.latched) t.branch = branch;
+  if (t && JOBS[t.job].to === major && !lock) t.branch = branch;
   return state.pin;
 }
 
@@ -98,10 +115,45 @@ export function paintRibbon(ctx, state) {
   }
 }
 
-// Fork labels at the mouths while the branch choice is still open.
+// Gold socket ring on the ground (8 m hook radius) with a pole and diamond so it reads from the parking spot.
+export function paintSocketRing(ctx, state) {
+  const guide = socketGuide(state);
+  if (!guide) return;
+  const cam = cameraView(state), pulse = 0.5 + 0.5 * Math.sin(state.tick * 0.12);
+  const pts = [];
+  for (let i = 0; i <= 48; i++) {
+    const a = (i / 48) * Math.PI * 2;
+    pts.push(projectGround(cam, guide.x + Math.cos(a) * SOCKET_RANGE, guide.y + Math.sin(a) * SOCKET_RANGE));
+  }
+  const trace = () => { ctx.beginPath(); let pen = false; for (const p of pts) { if (!p) { pen = false; continue; } if (pen) ctx.lineTo(p.sx, p.sy); else ctx.moveTo(p.sx, p.sy); pen = true; } };
+  ctx.lineJoin = 'round';
+  if (pts.every(Boolean)) { trace(); ctx.closePath(); ctx.fillStyle = guide.inRange ? 'rgba(255,227,74,0.42)' : `rgba(255,227,74,${0.12 + 0.12 * pulse})`; ctx.fill(); }
+  for (const [w, col] of [[9, INK], [5, GOLD]]) { trace(); ctx.strokeStyle = col; ctx.lineWidth = w; ctx.stroke(); }
+  const c = projectGround(cam, guide.x, guide.y);
+  if (c && !guide.inRange) {
+    const h = Math.min(240, pxPerM(c.d) * 4);
+    ctx.strokeStyle = INK; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(c.sx, c.sy); ctx.lineTo(c.sx, c.sy - h); ctx.stroke();
+    ctx.strokeStyle = GOLD; ctx.lineWidth = 3.5; ctx.stroke();
+    const d = 11 + 3 * pulse;
+    ctx.beginPath(); ctx.moveTo(c.sx, c.sy - h - d); ctx.lineTo(c.sx + d, c.sy - h); ctx.lineTo(c.sx, c.sy - h + d); ctx.lineTo(c.sx - d, c.sy - h); ctx.closePath();
+    ctx.fillStyle = GOLD; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.stroke();
+  }
+}
+
+// Where along its own edge the task's skiff is, or null when there is no open fork to show.
+export function forkOpenAlong(state) {
+  const t = state.task;
+  if (!t || t.gate.latched) return null;
+  const c = state.courier.aboard ? state.skiff : state.courier;
+  return edgeFrame(state.world, JOBS[t.job].id, c.x, c.y).along;
+}
+
+// Fork labels at the mouths while the branch choice is still open: they retire 40 m before the mouth (FORK_CLOSE_ALONG),
+// so they never ride down onto the cloud and the rider, and they are clamped above the cloud's box while open.
 export function forkLabels(state) {
   const t = state.task;
   if (!t || t.gate.latched || state.screen !== 'play') return [];
+  if (forkOpenAlong(state) >= FORK_CLOSE_ALONG) return [];
   const edge = JOBS[t.job].id;
   const cam = cameraView(state);
   const out = [];
@@ -111,7 +163,7 @@ export function forkLabels(state) {
     const g = projectGround(cam, p.x, p.y);
     if (!g || g.d > 1500 || g.d < 40) continue;
     const w = 17 * text.length + 36, h = 46;
-    const x = side < 0 ? g.sx - 20 - w : g.sx + 20, y = Math.max(268, g.sy - 96);
+    const x = side < 0 ? g.sx - 20 - w : g.sx + 20, y = Math.min(312, Math.max(268, g.sy - 96));
     out.push({ id: 'fork-' + branch, text, x, y, w, h, ax: g.sx, ay: g.sy, branch, active: t.branch === branch });
   }
   return out;

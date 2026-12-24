@@ -4,16 +4,16 @@
 
 import { SEED, buildDesert, nearestRoad, edgeFrame, bearingOf, MAJOR_NAMES, sampleRoad } from './worldMap.js';
 import { driveSkiff, walkCourier, boardOrPark, surfaceOf, RIGS } from './vehicleDrive.js';
-import { towCloud, resolveStops, waterFlower, socketOf } from './cloudDelivery.js';
-import { JOBS, dockOf, isAvailable } from './taskBoard.js';
-import { pinRoute, paintRibbon, paintFork, routeFor, forkLabels } from './routeRibbon.js';
+import { towCloud, resolveStops, waterFlower, socketOf, socketGuide } from './cloudDelivery.js';
+import { JOBS, dockOf, isAvailable, abandonJob } from './taskBoard.js';
+import { pinRoute, paintRibbon, paintFork, paintSocketRing, routeFor, forkLabels } from './routeRibbon.js';
 import { stepCamera, drawTerrain, drawRoads, cameraView } from './desertCamera.js';
 import { drawWorld, crownFlags } from './landmarks.js';
 import { drawRider, drawTether, worldActors, boardSprites, drawWorkScene } from './courier.js';
 import { phaseAt, clockSeconds, drawDust } from './weatherCycle.js';
 import { moveMail, makeMail } from './npcTraffic.js';
-import { drawAtlas, drawMinimap } from './mapHud.js';
-import { drawMission, drawMenus, uiLayout, activateUi, moveFocus, hudBoxes, nearDispatcher } from './screens.js';
+import { drawAtlas, drawMinimap, pinBoxId } from './mapHud.js';
+import { drawMission, drawMenus, uiLayout, activateUi, moveFocus, hudBoxes, nearDispatcher, visibleCrownFlags } from './screens.js';
 import { saveDock, resumeDock, readSaved, freshProgress, saveConfig } from './saveProgress.js';
 
 const RESERVED_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'ShiftLeft', 'ShiftRight', 'KeyE', 'KeyQ', 'KeyM', 'KeyJ', 'Escape', 'Enter', 'Tab', 'KeyF']);
@@ -64,16 +64,17 @@ function uiInput(state, input) {
     if (r.start) startJourney(state, r.start === 'continue');
     if (r.reset) startJourney(state, false);
   };
-  for (const c of input.clicks) { const b = hit(boxes, c); if (b) { state.focusId = b.id; act(b.id); } else if (s === 'map') mapClick(state, c); }
+  for (const c of input.clicks) { const b = hit(boxes, c); if (b) { state.focusId = b.id; act(b.id); } }
   for (const k of taps) {
     if (k === 'Escape') {
       if (s === 'pause' || s === 'board' || s === 'map' || s === 'log') state.screen = 'play';
       else if (s === 'help') state.screen = state.prevScreen === 'help' ? 'menu' : state.prevScreen;
-      else if (s === 'fail') state.screen = 'play';
+      else if (s === 'fail') abandonJob(state);
     } else if (s === 'map' && (k === 'KeyM' || k === 'KeyJ')) state.screen = 'play';
     else if (s === 'log' && k === 'KeyJ') state.screen = 'play';
     else if (s === 'map' && (k === 'ArrowLeft' || k === 'ArrowRight')) {
-      state.mapSel = (state.mapSel + (k === 'ArrowRight' ? 1 : 5)) % 6; state.focusId = 'major-' + state.mapSel;
+      // seven pins in a ring: Spindle (-1), then the six flowers
+      state.mapSel = ((state.mapSel + 1 + (k === 'ArrowRight' ? 1 : 6)) % 7) - 1; state.focusId = pinBoxId(state.mapSel);
     } else if (s === 'map' && k === 'Tab') pinRoute(state, state.pin.major, state.pin.branch === 'dew' ? 'salt' : 'dew');
     else if (s === 'map' && k === 'Enter') pinRoute(state, state.mapSel, state.pin.branch);
     else if (k === 'ArrowDown' || k === 'ArrowRight' || k === 'Tab') moveFocus(state, 1);
@@ -81,11 +82,6 @@ function uiInput(state, input) {
     else if (k === 'Enter' || k === 'Space') { if (state.focusId && boxes.some((b) => b.id === state.focusId && !b.disabled)) act(state.focusId); }
   }
   if (s === 'board' && !boxes.some((b) => b.id === state.focusId)) state.focusId = 'accept';
-}
-
-function mapClick(state, c) {
-  const hitMajor = uiLayout(state).find((b) => b.id.startsWith('major-') && c.x >= b.x && c.x <= b.x + b.w && c.y >= b.y && c.y <= b.y + b.h);
-  if (hitMajor) { state.mapSel = +hitMajor.id.slice(6); pinRoute(state, state.mapSel, state.pin.branch); }
 }
 
 function playInput(state, input) {
@@ -192,8 +188,10 @@ export function renderGameToText(state) {
     stops: { total: state.world.stops.length, discovered: Object.keys(state.progress.discovered).length, springs: Object.keys(state.progress.springsTaken).length, near },
     bearings: Object.fromEntries(state.world.majors.map((m) => [m.name, r2((bearingOf(m.x - c.x, m.y - c.y) + 360) % 360)])),
     route: route ? { length: Math.round(route.length), pin: state.pin } : null,
+    socketGuide: socketGuide(state),
+    mapSel: state.mapSel,
     dispatcher: dock,
-    uiBoxes: [...hudBoxes(state), ...uiLayout(state)].map((b) => ({ id: b.id, x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) })),
+    uiBoxes: [...hudBoxes(state), ...uiLayout(state)].map((b) => ({ id: b.id, x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h), ...(b.disabled ? { disabled: true } : {}) })),
     toast: state.toast.ticks > 0 ? state.toast.text : '',
     rewards: { pearls: state.progress.pearls, restored: state.progress.done.filter(Boolean).length, done: state.progress.done.map((d) => (d ? 1 : 0)).join(''), wax: state.progress.wax, bellows: state.progress.bellows, last: state.reward ? { flower: state.reward.flower, pearls: state.reward.pearls, parts: state.reward.parts, rain: state.reward.rain, hookSeconds: Math.round(state.reward.hookSeconds * 10) / 10, next: state.reward.next } : null },
     elapsed: r2(state.progress.elapsedTicks / 60),
@@ -219,7 +217,9 @@ export function drawFrame(ctx, state) {
   if (work) drawWorkScene(ctx, state);
   else {
     if (state.task || state.screen === 'play') paintRibbon(ctx, state);
-    drawWorld(ctx, state, [...worldActors(state, cam, ctx), ...boardSprites(state, cam, ctx)]);
+    paintSocketRing(ctx, state);
+    const flags = state.screen === 'play' ? new Set(visibleCrownFlags(state).map((b) => b.id)) : null;
+    drawWorld(ctx, state, [...worldActors(state, cam, ctx), ...boardSprites(state, cam, ctx)], flags);
     if (state.screen !== 'menu') { drawRider(ctx, state); drawTether(ctx, state); }
   }
   drawDust(ctx, state);
@@ -277,4 +277,4 @@ function boot() {
 
 if (typeof document !== 'undefined' && document.getElementById('game')) boot();
 
-export { pinRoute, forkLabels, crownFlags, MAJOR_NAMES, sampleRoad, RIGS };
+export { pinRoute, forkLabels, crownFlags, abandonJob, MAJOR_NAMES, sampleRoad, RIGS };
